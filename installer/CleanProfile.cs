@@ -1,0 +1,428 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace FO4Relay
+{
+    // Fallout 4 reads these files from Windows' real profile folders. Lease
+    // them only while Glow runs and journal the originals before any swap.
+    sealed class CleanProfile : IDisposable
+    {
+        static readonly Encoding Utf8 = new UTF8Encoding(false);
+        static readonly string[] PluginNames =
+        {
+            "FO4RPChar.esp", "FO4Relay.esp", "MasterRPmap.esp", "MasterRPLoot.esp", "MasterRPSpawns.esp"
+        };
+        static readonly string[] GameProcessNames = { "Fallout4", "Fallout4Launcher", "FO4RelayLoader" };
+        static readonly HashSet<string> PreferenceSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Display", "Imagespace", "Pipboy", "VATS", "Main", "LightingShader", "Interface", "Controls",
+            "Gameplay", "Particles", "SaveGame", "AudioMenu", "Water", "TerrainManager", "Grass", "Decals", "LOD"
+        };
+        const FileAttributes RestorableAttributes =
+            FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Archive |
+            FileAttributes.Temporary | FileAttributes.NotContentIndexed;
+
+        readonly string root;
+        readonly string journal;
+        readonly string[] targets;
+        GameSettings.Ini stockPreferences;
+        FileStream lease;
+        bool keepPreferences;
+
+        CleanProfile(string root, FileStream lease)
+        {
+            this.root = root;
+            this.lease = lease;
+            journal = Path.Combine(root, "profile-restore");
+            string docs = GameSettings.MyGamesDir;
+            string app = Path.Combine(LocalTest.Folder(Environment.SpecialFolder.LocalApplicationData), "Fallout4");
+            targets = new[]
+            {
+                Path.Combine(docs, "Fallout4.ini"),
+                Path.Combine(docs, "Fallout4Prefs.ini"),
+                Path.Combine(docs, "Fallout4Custom.ini"),
+                Path.Combine(app, "plugins.txt"),
+                Path.Combine(app, "loadorder.txt"),
+                Path.Combine(app, "DLCList.txt"),
+                Path.Combine(app, "UserDownloadedContent.txt")
+            };
+        }
+
+        public static bool GameRunning()
+        {
+            foreach (string name in GameProcessNames)
+            {
+                var matches = Process.GetProcessesByName(name);
+                try
+                {
+                    if (matches.Any(p => !p.HasExited)) return true;
+                }
+                finally
+                {
+                    foreach (var process in matches) process.Dispose();
+                }
+            }
+            return false;
+        }
+
+        static void RequireGameClosed()
+        {
+            if (GameRunning())
+                throw new IOException("Close Fallout 4 and its loader before changing the Fallout 4 profile.");
+        }
+
+        static string ProfileRoot()
+        {
+            return Path.Combine(LocalTest.Folder(Environment.SpecialFolder.LocalApplicationData), "GlowRP", "CleanProfile");
+        }
+
+        static FileStream Acquire(string root)
+        {
+            Directory.CreateDirectory(root);
+            try
+            {
+                return new FileStream(Path.Combine(root, "game-profile.lock"), FileMode.OpenOrCreate,
+                                      FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException("Another Glow launcher owns the Fallout 4 profile, or its lock is unavailable.", ex);
+            }
+        }
+
+        public static void RecoverIfNeeded()
+        {
+            string root = ProfileRoot();
+            if (!Directory.Exists(Path.Combine(root, "profile-restore")) || GameRunning()) return;
+            using (var lease = Acquire(root))
+            {
+                var profile = new CleanProfile(root, lease);
+                if (Directory.Exists(profile.journal)) profile.Restore(true);
+            }
+        }
+
+        public static CleanProfile Begin(string managedGamePath)
+        {
+            RequireGameClosed();
+            string root = ProfileRoot();
+            var lease = Acquire(root);
+
+            try
+            {
+                var profile = new CleanProfile(root, lease);
+                RequireGameClosed();
+                if (Directory.Exists(profile.journal)) profile.Restore(true);
+                profile.Install(managedGamePath);
+                return profile;
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct FindData
+        {
+            public uint Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Creation, Access, Write;
+            public uint SizeHigh, SizeLow, ReparseTag, Reserved;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string AlternativeName;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr FindFirstFile(string path, out FindData result);
+
+        [DllImport("kernel32.dll")]
+        static extern bool FindClose(IntPtr handle);
+
+        static bool IsCloudFile(string name)
+        {
+            FindData data;
+            IntPtr handle = FindFirstFile(name, out data);
+            if (handle == new IntPtr(-1)) return false;
+            FindClose(handle);
+            // Windows Cloud Files tags, including OneDrive placeholders.
+            return (data.ReparseTag & 0xffff0fffU) == 0x9000001aU;
+        }
+
+        static FileAttributes? ProfileAttributes(string name)
+        {
+            try
+            {
+                var attr = File.GetAttributes(name);
+                if ((attr & FileAttributes.Directory) != 0 ||
+                    ((attr & FileAttributes.ReparsePoint) != 0 && !IsCloudFile(name)))
+                    throw new IOException("Expected a regular profile file at " + name);
+                return attr & RestorableAttributes;
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
+
+        static void SetAttributes(string path, FileAttributes attributes)
+        {
+            File.SetAttributes(path, attributes == 0 ? FileAttributes.Normal : attributes);
+        }
+
+        static void MakeWritable(string target, FileAttributes attributes)
+        {
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+                SetAttributes(target, attributes & ~FileAttributes.ReadOnly);
+        }
+
+        static void WriteNew(string name, byte[] bytes)
+        {
+            using (var file = new FileStream(name, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(bytes, 0, bytes.Length);
+                file.Flush(true);
+            }
+        }
+
+        static void ReplaceFile(string target, byte[] bytes)
+        {
+            string folder = Path.GetDirectoryName(target);
+            Directory.CreateDirectory(folder);
+            string temp = Path.Combine(folder, ".glowrp-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                WriteNew(temp, bytes);
+                var previous = ProfileAttributes(target);
+                if (previous.HasValue)
+                {
+                    MakeWritable(target, previous.Value);
+                    File.Replace(temp, target, null);
+                }
+                else File.Move(temp, target);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+
+        static string BackupName(string folder, int index)
+        {
+            return Path.Combine(folder, index + ".original");
+        }
+
+        static void RemoveSnapshot(string folder)
+        {
+            foreach (string file in Directory.EnumerateFiles(folder)) File.Delete(file);
+            Directory.Delete(folder);
+        }
+
+        void Install(string game)
+        {
+            string stage = Path.Combine(root, "profile-build-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            byte[][] clean;
+            try
+            {
+                string ini = Path.Combine(stage, "base.ini");
+                var vanilla = GameSettings.Ini.Load(Path.Combine(game, "Fallout4_Default.ini"));
+                vanilla.Set("General", "sLocalSavePath", @"GlowRP Saves\");
+                vanilla.Save(ini);
+                string prefs = Path.Combine(stage, "base-prefs.ini");
+                PreparePreferences(Path.Combine(game, "Fallout4", "Fallout4Prefs.ini"), prefs);
+                clean = new[]
+                {
+                    File.ReadAllBytes(ini),
+                    File.ReadAllBytes(prefs),
+                    Utf8.GetBytes("[General]\r\nsLocalSavePath=GlowRP Saves\\\r\n" +
+                                  "[Archive]\r\nbInvalidateOlderFiles=1\r\nsResourceDataDirsFinal=\r\n"),
+                    Lines(PluginNames.Select(x => "*" + x)),
+                    Lines(PluginNames),
+                    new byte[0],
+                    new byte[0]
+                };
+                File.Delete(ini);
+                File.Delete(prefs);
+                Directory.CreateDirectory(Path.Combine(GameSettings.MyGamesDir, "GlowRP Saves"));
+
+                var attributes = new string[targets.Length];
+                for (int i = 0; i < targets.Length; ++i)
+                {
+                    var attr = ProfileAttributes(targets[i]);
+                    attributes[i] = attr.HasValue ? ((int)attr.Value).ToString() : "-";
+                    if (attr.HasValue) WriteNew(BackupName(stage, i), File.ReadAllBytes(targets[i]));
+                }
+                WriteNew(Path.Combine(stage, "targets"), Lines(targets));
+                WriteNew(Path.Combine(stage, "attributes"), Lines(attributes));
+                RequireGameClosed();
+                Directory.Move(stage, journal);
+            }
+            finally
+            {
+                if (Directory.Exists(stage)) RemoveSnapshot(stage);
+            }
+
+            try
+            {
+                for (int i = 0; i < targets.Length; ++i) ReplaceFile(targets[i], clean[i]);
+            }
+            catch (Exception installError)
+            {
+                try { Restore(false); }
+                catch (Exception restoreError)
+                {
+                    throw new IOException("Glow could not prepare the profile or restore it. Recovery saved at " + journal,
+                                          new AggregateException(installError, restoreError));
+                }
+                throw;
+            }
+        }
+
+        string StoredPreferences
+        {
+            get { return Path.Combine(root, "Fallout4Prefs.ini"); }
+        }
+
+        // Carry over known, numeric game preferences. Archive paths, plugin
+        // settings and values outside the stock template never cross sessions.
+        GameSettings.Ini FilterPreferences(string input)
+        {
+            var source = GameSettings.Ini.Load(input);
+            var clean = new GameSettings.Ini();
+            foreach (var section in stockPreferences.Sections)
+            {
+                bool general = string.Equals(section.Name, "General", StringComparison.OrdinalIgnoreCase);
+                if (!general && !PreferenceSections.Contains(section.Name)) continue;
+                var current = source.Get(section.Name, false);
+                if (current == null) continue;
+                foreach (var stock in section.Keys)
+                {
+                    if (general && !string.Equals(stock.Key, "bGamepadEnable", StringComparison.OrdinalIgnoreCase)) continue;
+                    string value = current.Keys.FirstOrDefault(k =>
+                        string.Equals(k.Key, stock.Key, StringComparison.OrdinalIgnoreCase)).Value;
+                    double number;
+                    if (value != null && value.Length <= 32 &&
+                        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+                        !double.IsNaN(number) && !double.IsInfinity(number))
+                        clean.Set(section.Name, stock.Key, value);
+                }
+            }
+            return clean;
+        }
+
+        void PreparePreferences(string template, string target)
+        {
+            var prefs = GameSettings.Ini.Load(template);
+            stockPreferences = prefs;
+            try
+            {
+                if (ProfileAttributes(StoredPreferences).HasValue)
+                    foreach (var section in FilterPreferences(StoredPreferences).Sections)
+                        foreach (var key in section.Keys)
+                            prefs.Set(section.Name, key.Key, key.Value);
+            }
+            catch (IOException ex) { Trace.TraceWarning("Glow profile preferences could not be read: " + ex.Message); }
+            catch (UnauthorizedAccessException ex) { Trace.TraceWarning("Glow profile preferences unavailable: " + ex.Message); }
+            prefs.Save(target);
+        }
+
+        public void KeepPreferences()
+        {
+            keepPreferences = true;
+        }
+
+        void SavePreferences()
+        {
+            try
+            {
+                if (!ProfileAttributes(targets[1]).HasValue) return;
+                var clean = FilterPreferences(targets[1]);
+                var lines = clean.Sections.SelectMany(s => new[] { "[" + s.Name + "]" }
+                    .Concat(s.Keys.Select(k => k.Key + "=" + k.Value)));
+                ReplaceFile(StoredPreferences, Lines(lines));
+            }
+            catch (IOException ex) { Trace.TraceWarning("Glow profile preferences could not be saved: " + ex.Message); }
+            catch (UnauthorizedAccessException ex) { Trace.TraceWarning("Glow profile preferences unavailable: " + ex.Message); }
+        }
+
+        static byte[] Lines(IEnumerable<string> lines)
+        {
+            return Utf8.GetBytes(string.Join("\r\n", lines) + "\r\n");
+        }
+
+        void Restore(bool recovery)
+        {
+            RequireGameClosed();
+            var savedTargets = File.ReadAllLines(Path.Combine(journal, "targets"), Utf8);
+            var attributes = File.ReadAllLines(Path.Combine(journal, "attributes"), Utf8);
+            if (!targets.SequenceEqual(savedTargets, StringComparer.OrdinalIgnoreCase) ||
+                attributes.Length != targets.Length)
+                throw new IOException("Glow's Fallout 4 profile recovery files are incomplete or refer to a different profile. Backup at " + journal);
+
+            // Read and check every original before changing anything. Keep the
+            // journal until the final restore write succeeds.
+            var originals = new byte[targets.Length][];
+            var originalAttributes = new FileAttributes[targets.Length];
+            for (int i = 0; i < targets.Length; ++i)
+            {
+                if (attributes[i] == "-") continue;
+                int attr;
+                if (!int.TryParse(attributes[i], out attr) || (attr & ~(int)RestorableAttributes) != 0)
+                    throw new IOException("Glow's Fallout 4 profile journal has invalid attributes. Backup at " + journal);
+                originalAttributes[i] = (FileAttributes)attr;
+                originals[i] = File.ReadAllBytes(BackupName(journal, i));
+            }
+
+            if (recovery)
+            {
+                string snapshot = Path.Combine(root, "profile-recovered-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(snapshot);
+                WriteNew(Path.Combine(snapshot, "targets"), Lines(targets));
+                for (int i = 0; i < targets.Length; ++i)
+                    if (ProfileAttributes(targets[i]).HasValue)
+                        WriteNew(BackupName(snapshot, i), File.ReadAllBytes(targets[i]));
+            }
+
+            RequireGameClosed();
+            for (int i = 0; i < targets.Length; ++i)
+            {
+                if (originals[i] != null)
+                {
+                    ReplaceFile(targets[i], originals[i]);
+                    SetAttributes(targets[i], originalAttributes[i]);
+                }
+                else
+                {
+                    var current = ProfileAttributes(targets[i]);
+                    if (!current.HasValue) continue;
+                    MakeWritable(targets[i], current.Value);
+                    File.Delete(targets[i]);
+                }
+            }
+            string completed = Path.Combine(root, "profile-restored-" + Guid.NewGuid().ToString("N"));
+            Directory.Move(journal, completed);
+            RemoveSnapshot(completed);
+        }
+
+        public void Dispose()
+        {
+            FileStream held = Interlocked.Exchange(ref lease, null);
+            if (held == null) return;
+            try
+            {
+                RequireGameClosed();
+                if (keepPreferences) SavePreferences();
+            }
+            finally
+            {
+                try { Restore(false); }
+                finally { held.Dispose(); }
+            }
+        }
+    }
+}
