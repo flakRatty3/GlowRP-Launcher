@@ -21,7 +21,7 @@ Get-AuthenticodeSignature -LiteralPath '.\Glow RP.exe'
 
 The launcher finds your Steam installation, prepares a managed game folder and temporarily switches the Fallout 4 profile. It checks for updates, fetches game files from Glow infrastructure, starts the Glow loader, and restores the profile when the session ends. It also sends recent client, loader and crash logs to Glow for troubleshooting. Log uploads can continue after the window closes.
 
-GitHub hosts the initial launcher download. Version 1.5.3.1 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
+GitHub hosts the initial launcher download. Version 1.5.3.2 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
 
 ## Build from source
 

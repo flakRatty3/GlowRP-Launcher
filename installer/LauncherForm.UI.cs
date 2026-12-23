@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
@@ -111,18 +112,62 @@ namespace FO4Relay
         MetalButton _pressed;
         MetalButton _focus;   // keyboard focus (Tab); null until Tab is used
 
-        static float PickScale()
+        // GlowRP.manifest opts both launcher entry points into per-monitor DPI
+        // before any HWND exists. The entire borderless form uses this same
+        // scale for painting and hit testing, with WinForms autoscaling off.
+        [DllImport("user32.dll")]
+        static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        static float ScaleForDisplay(float dpi, Rectangle area)
         {
-            float dpi = 96f;
-            try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpi = g.DpiX; } catch { }
-            float s = BASE_SCALE * dpi / 96f;
-            try
+            float fit = Math.Min((area.Width - 24f) / DW, (area.Height - 24f) / DH);
+            return Math.Min(BASE_SCALE * dpi / 96f, Math.Max(0.1f, fit));
+        }
+
+        void FitToDisplay(float dpi, Rectangle suggested, bool center)
+        {
+            Rectangle area = Screen.GetWorkingArea(suggested);
+            float scale = ScaleForDisplay(dpi, area);
+            int width = (int)Math.Round(DW * scale), height = (int)Math.Round(DH * scale);
+            if (_cw != width || _ch != height) ResetBackground();
+            _cw = width;
+            _ch = height;
+            S = scale;
+            int left = center ? area.Left + (area.Width - width) / 2 : suggested.Left;
+            int top = center ? area.Top + (area.Height - height) / 2 : suggested.Top;
+            Bounds = new Rectangle(Math.Max(area.Left, Math.Min(left, area.Right - width)),
+                                   Math.Max(area.Top, Math.Min(top, area.Bottom - height)), width, height);
+            if (_dragging)
             {
-                var wa = Screen.PrimaryScreen.WorkingArea;
-                s = Math.Min(s, Math.Min((wa.Width - 24f) / DW, (wa.Height - 24f) / DH));
+                _dragLoc = Location;
+                _dragCursor = Cursor.Position;
             }
-            catch { }
-            return Math.Max(0.4f, s);
+            Invalidate();
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (_shotMode) return;
+            float dpi;
+            try { dpi = GetDpiForWindow(Handle); }
+            catch (EntryPointNotFoundException) { using (var g = CreateGraphics()) dpi = g.DpiX; }
+            FitToDisplay(dpi > 0 ? dpi : 96f, Bounds, true);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_DPICHANGED = 0x02E0;
+            if (m.Msg == WM_DPICHANGED && m.LParam != IntPtr.Zero && !_shotMode && _cw > 0)
+            {
+                var rect = m.LParam;
+                var suggested = Rectangle.FromLTRB(Marshal.ReadInt32(rect), Marshal.ReadInt32(rect, 4),
+                                                   Marshal.ReadInt32(rect, 8), Marshal.ReadInt32(rect, 12));
+                FitToDisplay((int)(m.WParam.ToInt64() & 0xffff), suggested, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         // ── Live data from the website's public status.json, once a minute: players online and the news ──

@@ -19,7 +19,7 @@ namespace FO4Relay
         int _scene;
         float _blend;
 
-        // The window is fixed-size. Resample once at its actual DPI. Only the
+        // Resample once per change in the window's pixel dimensions. Only the
         // photograph changes, so the logo, text and controls stay sharp.
         Bitmap LoadScene(string name)
         {
@@ -92,7 +92,7 @@ namespace FO4Relay
                 }
             }
             catch (Exception ex) { Debug.WriteLine(ex.Message); }
-            if (!_shotMode && _scenes.Count > 1)
+            if (!_shotMode && _scenes.Count > 1 && !_sceneTime.IsRunning)
             {
                 _fadeTimer.Tick += (s, e) => AnimateScenes();
                 _sceneTime.Start();
@@ -142,6 +142,16 @@ namespace FO4Relay
             if (_logo != null) g.DrawImageUnscaled(_logo, (int)(32 * S * K), (int)(80 * S * K) - _logo.Height / 2);
         }
 
+        void ResetBackground()
+        {
+            foreach (var scene in _scenes) scene.Dispose();
+            _scenes.Clear();
+            if (_logo != null) { _logo.Dispose(); _logo = null; }
+            _scene = 0;
+            _blend = 0;
+            _skinOk = _backgroundReady = false;
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing)
@@ -149,9 +159,7 @@ namespace FO4Relay
                 _fadeTimer.Dispose();
                 if (_ambientTimer != null) _ambientTimer.Dispose();
                 if (_launcherUpdateTimer != null) _launcherUpdateTimer.Dispose();
-                foreach (var scene in _scenes) scene.Dispose();
-                _scenes.Clear();
-                if (_logo != null) { _logo.Dispose(); _logo = null; }
+                ResetBackground();
             }
             base.Dispose(disposing);
         }

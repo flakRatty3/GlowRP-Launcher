@@ -17,15 +17,9 @@ namespace FO4Relay
 {
     static class Program
     {
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        static extern bool SetProcessDPIAware();
-
         [STAThread]
         static void Main(string[] args)
         {
-            // Draw at the monitor's real pixel density (the window scales its own
-            // layout) instead of letting Windows stretch a blurry bitmap.
-            try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             // Debug only: "--local-test <port> <folder>" = a dry run against a test server on this PC (see LocalTest).
@@ -283,7 +277,7 @@ namespace FO4Relay
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.UserPaint | ControlStyles.Opaque, true);
 
-            S = forceScale > 0 ? forceScale : PickScale();
+            S = forceScale > 0 ? forceScale : BASE_SCALE;  // OnLoad uses the actual monitor's DPI.
             _cw = (int)Math.Round(DW * S);
             _ch = (int)Math.Round(DH * S);
             ClientSize = new Size(_cw, _ch);
@@ -346,22 +340,10 @@ namespace FO4Relay
                 CleanupStaleLauncherBackup();
                 StartLinkProbe();
                 StartPlayersPoll();
-                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
-                {
-                    CheckLauncherUpdate();
-                    // review3 2026-11-22: the window can be gone by now (closed, or the
-                    // self-update is restarting); an exception on this pool thread
-                    // would be an unhandled crash.
-                    try
-                    {
-                        BeginInvoke(new Action(() =>
-                        {
-                            DetectAndVerify();
-                            _launcherUpdateTimer.Start();
-                        }));
-                    }
-                    catch { }
-                });
+                if (!ResumeLauncherAction()) DetectAndVerify();
+                _launcherUpdateTimer.Start();
+                if (!updateWorker.IsBusy)
+                    System.Threading.ThreadPool.QueueUserWorkItem(_ => CheckLauncherUpdate());
             };
             FormClosed += (s, ev) => { StopLinkProbe(); StopPlayersPoll(); };
         }

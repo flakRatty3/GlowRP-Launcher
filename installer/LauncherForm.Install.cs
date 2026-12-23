@@ -177,7 +177,7 @@ namespace FO4Relay
             public ManagedUpdate(string source, bool play) { Source = source; Play = play; }
         }
 
-        void StartManagedUpdate(bool play)
+        void StartManagedUpdate(bool play, bool resume = false)
         {
             string gamePath = txtPath.Text;
             if (string.IsNullOrEmpty(gamePath) ||
@@ -189,23 +189,29 @@ namespace FO4Relay
             try { gamePath = ResolveSteamGamePath(gamePath); }
             catch (Exception ex) { SetState(LauncherState.Error, ex.Message); return; }
             txtPath.Text = gamePath;
-            if (CleanProfile.GameRunning() || updateWorker.IsBusy)
+            if (GameOrWorkerBusy())
             {
                 SetState(LauncherState.Error, "Close Fallout 4 and its loader before starting Glow.");
                 return;
             }
 
-            if (CheckLauncherUpdateSynchronous())
+            var request = new ManagedUpdate(gamePath, play);
+            if (!resume && WaitForLauncherUpdate(request)) return;
+            BeginManagedUpdate(request);
+        }
+
+        void BeginManagedUpdate(ManagedUpdate request)
+        {
+            if (GameOrWorkerBusy())
             {
-                SetStatusLine("Launcher update found — downloading...", AMBER);
-                System.Threading.ThreadPool.QueueUserWorkItem(_ => PerformLauncherUpdate());
+                VerifyFiles();
+                SetStatusLine("Close Fallout 4 and its loader before starting Glow.", AMBER);
                 return;
             }
-
             SetProgressValue(0);
             SetState(LauncherState.Checking, "Preparing the clean Glow installation...");
             lblStatusLine.Text = "Checking the update list...";
-            updateWorker.RunWorkerAsync(new ManagedUpdate(gamePath, play));
+            updateWorker.RunWorkerAsync(request);
         }
 
         void UpdateWorker_DoWork(object sender, DoWorkEventArgs e)
@@ -390,7 +396,7 @@ namespace FO4Relay
             SetState(LauncherState.Launching, "");
             SetProgressValue(100);
             // A FOREGROUND thread (2026-12-18): the old thread-pool upload died with the launcher, so a player who closed
-            // it right after PLAY only ever sent the first files (the FO4Relay logs; some FO4RPChar logs never arrived).
+            // it right after PLAY only ever sent the first files (the FO4Relay logs; Soup's FO4RPChar logs never arrived).
             // The process now stays alive (window gone) until the upload is done, at most UploadMaxMinutes.
             if (!LocalTest.On)
             {

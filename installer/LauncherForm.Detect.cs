@@ -17,6 +17,12 @@ namespace FO4Relay
 {
     partial class LauncherForm
     {
+        const int LauncherManifestTimeoutMs = 3000;
+        readonly object launcherUpdateLock = new object();
+        ManagedUpdate pendingLauncherAction;
+        DateTime lastLauncherCheck = DateTime.MinValue;
+        bool resumedLauncherAction;
+
         static bool LauncherUpdatesEnabled()
         {
 #if CLEAN_PREVIEW
@@ -66,110 +72,146 @@ namespace FO4Relay
             catch { }
         }
 
-        void CheckLauncherUpdate()
+        static string LauncherResumeArguments(ManagedUpdate action)
         {
-            if (_launcherUpdateInProgress || !LauncherUpdatesEnabled()) return;
-            _launcherUpdateInProgress = true;
-            try
-            {
-                PerformLauncherUpdate();
-            }
-            finally
-            {
-                _launcherUpdateInProgress = false;
-            }
+            return action == null ? "" : "--resume-glow " + (action.Play ? "play " : "install ") +
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(action.Source));
         }
 
-        void PerformLauncherUpdate()
+        static ManagedUpdate ParseLauncherResume(string[] args)
+        {
+            if (args.Length != 4 || args[1] != "--resume-glow" || (args[2] != "play" && args[2] != "install")) return null;
+            try { return new ManagedUpdate(Encoding.UTF8.GetString(Convert.FromBase64String(args[3])), args[2] == "play"); }
+            catch (FormatException) { return null; }
+        }
+
+        bool ResumeLauncherAction()
+        {
+            if (resumedLauncherAction) return false;
+            var action = ParseLauncherResume(Environment.GetCommandLineArgs());
+            if (action == null) return false;
+            resumedLauncherAction = true;
+            lock (launcherUpdateLock) lastLauncherCheck = DateTime.UtcNow;
+            txtPath.Text = action.Source;
+            StartManagedUpdate(action.Play, true);
+            return true;
+        }
+
+        bool WaitForLauncherUpdate(ManagedUpdate action)
+        {
+            if (!LauncherUpdatesEnabled()) return false;
+            lock (launcherUpdateLock)
+            {
+                if (!_launcherUpdateInProgress && DateTime.UtcNow - lastLauncherCheck < TimeSpan.FromMinutes(1)) return false;
+                pendingLauncherAction = action;
+            }
+            SetState(LauncherState.Checking, "Checking the launcher version...");
+            System.Threading.ThreadPool.QueueUserWorkItem(_ => CheckLauncherUpdate());
+            return true;
+        }
+
+        void CheckLauncherUpdate()
         {
             if (!LauncherUpdatesEnabled()) return;
+            lock (launcherUpdateLock)
+            {
+                if (_launcherUpdateInProgress || (pendingLauncherAction == null &&
+                    DateTime.UtcNow - lastLauncherCheck < TimeSpan.FromMinutes(1))) return;
+                _launcherUpdateInProgress = true;
+            }
+            string newPath = null;
+            string notice = null;
+            string exePath = Application.ExecutablePath;
             try
             {
-                BeginInvoke(new Action(() => SetStatusLine("Checking for launcher updates...", TEXT_300)));
-
                 string baseUrl = string.Format("http://{0}:{1}", SERVER_HOST, UPDATE_PORT);
-                string manifestJson;
-                manifestJson = RelayHttp.GetString(baseUrl + "/launcher/manifest");
-
-                var m = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"sha256\"\\s*:\\s*\"([0-9a-f]+)\"");
-                if (!m.Success) return;
+                string manifestJson = RelayHttp.GetString(baseUrl + "/launcher/manifest", LauncherManifestTimeoutMs);
+                var m = Regex.Match(manifestJson, "\"sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
+                if (!m.Success) throw new IOException("Invalid launcher manifest.");
                 string remoteHash = m.Groups[1].Value;
-
-                string exePath = Application.ExecutablePath;
                 string localHash = ComputeSha256(exePath);
-
-                string remotePrefix = remoteHash.Substring(0, Math.Min(6, remoteHash.Length));
-                string localPrefix = localHash.Substring(0, Math.Min(6, localHash.Length));
-
                 if (string.Equals(remoteHash, localHash, StringComparison.OrdinalIgnoreCase))
+                    _launcherNote = "hash " + localHash.Substring(0, 6) + "... matches the relay";
+                else
                 {
-                    _launcherNote = "hash " + localPrefix + "... matches the relay";
-                    BeginInvoke(new Action(() => SetStatusLine("Launcher hash " + localPrefix + "... OK", TEXT_300)));
-                    return;
+                    _launcherNote = "hash " + localHash.Substring(0, 6) + "... update available";
+                    BeginInvoke(new Action(() => SetStatusLine("Launcher update available — downloading...", AMBER)));
+                    newPath = exePath + "." + Guid.NewGuid().ToString("N") + ".new";
+                    RelayHttp.GetToFile(baseUrl + "/launcher/file", newPath, null);
+                    if (!string.Equals(ComputeSha256(newPath), remoteHash, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Launcher update hash mismatch.");
                 }
-
-                _launcherNote = "hash " + localPrefix + "... update available";
-                BeginInvoke(new Action(() => SetStatusLine("Launcher hash " + remotePrefix + "... vs local " + localPrefix + "... update available", AMBER)));
-
-                BeginInvoke(new Action(() => SetStatusLine("Launcher update available — downloading...", AMBER)));
-
-                string newPath = exePath + ".new";
-                string oldPath = exePath + ".old";
-
-                try { if (File.Exists(newPath)) File.Delete(newPath); } catch { }
-
-                RelayHttp.GetToFile(baseUrl + "/launcher/file", newPath, null);
-
-                string downloadedHash = ComputeSha256(newPath);
-                if (!string.Equals(downloadedHash, remoteHash, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { File.Delete(newPath); } catch { }
-                    BeginInvoke(new Action(() => SetStatusLine("Launcher update hash mismatch — keeping current.", DANGER)));
-                    return;
-                }
-
-                try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
-                File.Move(exePath, oldPath);
-                File.Move(newPath, exePath);
-
-                BeginInvoke(new Action(() => SetStatusLine("Restarting with updated launcher...", ACCENT)));
-                System.Threading.Thread.Sleep(400);
-                Process.Start(new ProcessStartInfo { FileName = exePath, UseShellExecute = true });
-                BeginInvoke(new Action(() => Application.Exit()));
             }
             catch (Exception ex)
             {
-                try
-                {
-                    string exType = ex.GetType().Name;
-                    string exMsg = ex.Message;
-                    BeginInvoke(new Action(() => SetStatusLine("Launcher update check failed: " + exType + " - " + exMsg, AMBER)));
-                }
-                catch { }
+                DeleteLauncherDownload(newPath);
+                newPath = null;
+                notice = "Launcher update: " + ex.Message;
+            }
+            try { BeginInvoke(new Action(() => FinishLauncherCheck(exePath, newPath, notice))); }
+            catch (InvalidOperationException)
+            {
+                DeleteLauncherDownload(newPath);
+                lock (launcherUpdateLock) _launcherUpdateInProgress = false;
             }
         }
 
-        bool CheckLauncherUpdateSynchronous()
+        static void DeleteLauncherDownload(string path)
         {
-            if (!LauncherUpdatesEnabled()) return false;
-            try
+            try { if (path != null) File.Delete(path); } catch { }
+        }
+
+        void FinishLauncherCheck(string exePath, string newPath, string notice)
+        {
+            ManagedUpdate action;
+            lock (launcherUpdateLock)
             {
-                string baseUrl = string.Format("http://{0}:{1}", SERVER_HOST, UPDATE_PORT);
-                string manifestJson;
-                manifestJson = RelayHttp.GetString(baseUrl + "/launcher/manifest");
-
-                var m = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"sha256\"\\s*:\\s*\"([0-9a-f]+)\"");
-                if (!m.Success) return false;
-                string remoteHash = m.Groups[1].Value;
-
-                string exePath = Application.ExecutablePath;
-                string localHash = ComputeSha256(exePath);
-
-                return !string.Equals(remoteHash, localHash, StringComparison.OrdinalIgnoreCase);
+                action = pendingLauncherAction;
+                pendingLauncherAction = null;
+                _launcherUpdateInProgress = false;
+                lastLauncherCheck = DateTime.UtcNow;
             }
+            if (newPath != null && !GameOrWorkerBusy())
+            {
+                try
+                {
+                    SwapLauncher(exePath, newPath, () =>
+                    {
+                        using (var child = Process.Start(new ProcessStartInfo
+                        {
+                            FileName = exePath,
+                            WorkingDirectory = Path.GetDirectoryName(exePath),
+                            Arguments = LauncherResumeArguments(action),
+                            UseShellExecute = true
+                        }))
+                            if (child == null) throw new IOException("Windows did not reopen the updated launcher.");
+                    });
+                    Application.Exit();
+                    return;
+                }
+                catch (Exception ex) { notice = "Launcher update: " + ex.Message; }
+            }
+            DeleteLauncherDownload(newPath);
+            if (notice != null) SetStatusLine(notice, AMBER);
+            if (action != null) BeginManagedUpdate(action);
+        }
+
+        bool GameOrWorkerBusy()
+        {
+            return CleanProfile.GameRunning() || updateWorker.IsBusy || installWorker.IsBusy || uninstallWorker.IsBusy;
+        }
+
+        static void SwapLauncher(string exePath, string newPath, Action restart)
+        {
+            string oldPath = exePath + ".old";
+            File.Delete(oldPath);
+            File.Move(exePath, oldPath);
+            try { File.Move(newPath, exePath); restart(); }
             catch
             {
-                return false;
+                if (File.Exists(exePath)) File.Move(exePath, newPath);
+                File.Move(oldPath, exePath);
+                throw;
             }
         }
 

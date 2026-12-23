@@ -15,6 +15,9 @@ namespace FO4Relay
     sealed class CleanProfile : IDisposable
     {
         static readonly Encoding Utf8 = new UTF8Encoding(false);
+        const string GamepadSetting = "bGamepadEnable";
+        const string ManagedGamepadVersion = "; GlowRP managed Controller preference v1";
+        const string GamepadMarker = "GlowRP-gamepad-default.txt";
         static readonly string[] PluginNames =
         {
             "FO4RPChar.esp", "FO4Relay.esp", "MasterRPmap.esp", "MasterRPLoot.esp", "MasterRPSpawns.esp"
@@ -35,6 +38,7 @@ namespace FO4Relay
         GameSettings.Ini stockPreferences;
         FileStream lease;
         bool keepPreferences;
+        string initialGamepad;
 
         CleanProfile(string root, FileStream lease)
         {
@@ -51,7 +55,8 @@ namespace FO4Relay
                 Path.Combine(app, "plugins.txt"),
                 Path.Combine(app, "loadorder.txt"),
                 Path.Combine(app, "DLCList.txt"),
-                Path.Combine(app, "UserDownloadedContent.txt")
+                Path.Combine(app, "UserDownloadedContent.txt"),
+                Path.Combine(docs, GamepadMarker)
             };
         }
 
@@ -244,7 +249,10 @@ namespace FO4Relay
                     Lines(PluginNames.Select(x => "*" + x)),
                     Lines(PluginNames),
                     new byte[0],
-                    new byte[0]
+                    new byte[0],
+                    // The runtime uses this marker to skip its own one-time
+                    // default. The launcher has already initialized this lease.
+                    Utf8.GetBytes("Glow RP controller defaults are managed by the launcher during this session.\r\n")
                 };
                 File.Delete(ini);
                 File.Delete(prefs);
@@ -290,19 +298,16 @@ namespace FO4Relay
 
         // Carry over known, numeric game preferences. Archive paths, plugin
         // settings and values outside the stock template never cross sessions.
-        GameSettings.Ini FilterPreferences(string input)
+        GameSettings.Ini FilterPreferences(GameSettings.Ini source)
         {
-            var source = GameSettings.Ini.Load(input);
             var clean = new GameSettings.Ini();
             foreach (var section in stockPreferences.Sections)
             {
-                bool general = string.Equals(section.Name, "General", StringComparison.OrdinalIgnoreCase);
-                if (!general && !PreferenceSections.Contains(section.Name)) continue;
+                if (!PreferenceSections.Contains(section.Name)) continue;
                 var current = source.Get(section.Name, false);
                 if (current == null) continue;
                 foreach (var stock in section.Keys)
                 {
-                    if (general && !string.Equals(stock.Key, "bGamepadEnable", StringComparison.OrdinalIgnoreCase)) continue;
                     string value = current.Keys.FirstOrDefault(k =>
                         string.Equals(k.Key, stock.Key, StringComparison.OrdinalIgnoreCase)).Value;
                     double number;
@@ -315,19 +320,52 @@ namespace FO4Relay
             return clean;
         }
 
+        static string ReadGamepad(GameSettings.Section general)
+        {
+            if (general == null) return null;
+            string value = general.Keys.FirstOrDefault(k =>
+                string.Equals(k.Key, GamepadSetting, StringComparison.OrdinalIgnoreCase)).Value;
+            value = value == null ? null : value.Trim();
+            return value == "0" || value == "1" ? value : null;
+        }
+
+        static GameSettings.Ini ReadOptionalPreferences(string path)
+        {
+            try
+            {
+                if (ProfileAttributes(path).HasValue) return GameSettings.Ini.Load(path);
+            }
+            catch (IOException ex) { Trace.TraceWarning("Glow profile preferences could not be read: " + ex.Message); }
+            catch (UnauthorizedAccessException ex) { Trace.TraceWarning("Glow profile preferences unavailable: " + ex.Message); }
+            return new GameSettings.Ini();
+        }
+
         void PreparePreferences(string template, string target)
         {
             var prefs = GameSettings.Ini.Load(template);
             stockPreferences = prefs;
-            try
+            var stored = ReadOptionalPreferences(StoredPreferences);
+            foreach (var section in FilterPreferences(stored).Sections)
+                foreach (var key in section.Keys)
+                    prefs.Set(section.Name, key.Key, key.Value);
+
+            var general = stored.Get("General", false);
+            string savedGamepad = ReadGamepad(general);
+            bool versioned = general != null && general.Other.Contains(ManagedGamepadVersion);
+            // Older clean launches could save the stock ON value. A managed
+            // version stamp identifies preferences saved after applying our
+            // own default; the legacy marker identifies the original profile's
+            // earlier one-time Glow migration.
+            if (savedGamepad == "0" || (savedGamepad == "1" && versioned))
+                initialGamepad = savedGamepad;
+            else
             {
-                if (ProfileAttributes(StoredPreferences).HasValue)
-                    foreach (var section in FilterPreferences(StoredPreferences).Sections)
-                        foreach (var key in section.Keys)
-                            prefs.Set(section.Name, key.Key, key.Value);
+                string marker = Path.Combine(Path.GetDirectoryName(targets[1]), GamepadMarker);
+                initialGamepad = File.Exists(marker)
+                    ? ReadGamepad(ReadOptionalPreferences(targets[1]).Get("General", false)) ?? "0"
+                    : "0";
             }
-            catch (IOException ex) { Trace.TraceWarning("Glow profile preferences could not be read: " + ex.Message); }
-            catch (UnauthorizedAccessException ex) { Trace.TraceWarning("Glow profile preferences unavailable: " + ex.Message); }
+            prefs.Set("General", GamepadSetting, initialGamepad);
             prefs.Save(target);
         }
 
@@ -341,9 +379,12 @@ namespace FO4Relay
             try
             {
                 if (!ProfileAttributes(targets[1]).HasValue) return;
-                var clean = FilterPreferences(targets[1]);
+                var current = GameSettings.Ini.Load(targets[1]);
+                var clean = FilterPreferences(current);
+                clean.Set("General", GamepadSetting, ReadGamepad(current.Get("General", false)) ?? initialGamepad);
+                clean.Get("General", true).Other.Add(ManagedGamepadVersion);
                 var lines = clean.Sections.SelectMany(s => new[] { "[" + s.Name + "]" }
-                    .Concat(s.Keys.Select(k => k.Key + "=" + k.Value)));
+                    .Concat(s.Keys.Select(k => k.Key + "=" + k.Value)).Concat(s.Other));
                 ReplaceFile(StoredPreferences, Lines(lines));
             }
             catch (IOException ex) { Trace.TraceWarning("Glow profile preferences could not be saved: " + ex.Message); }
@@ -360,15 +401,19 @@ namespace FO4Relay
             RequireGameClosed();
             var savedTargets = File.ReadAllLines(Path.Combine(journal, "targets"), Utf8);
             var attributes = File.ReadAllLines(Path.Combine(journal, "attributes"), Utf8);
-            if (!targets.SequenceEqual(savedTargets, StringComparer.OrdinalIgnoreCase) ||
-                attributes.Length != targets.Length)
+            // A launcher interrupted before the controller marker was leased
+            // left the same journal with one fewer target.
+            int count = savedTargets.Length;
+            if ((count != targets.Length && count != targets.Length - 1) ||
+                !targets.Take(count).SequenceEqual(savedTargets, StringComparer.OrdinalIgnoreCase) ||
+                attributes.Length != count)
                 throw new IOException("Glow's Fallout 4 profile recovery files are incomplete or refer to a different profile. Backup at " + journal);
 
             // Read and check every original before changing anything. Keep the
             // journal until the final restore write succeeds.
-            var originals = new byte[targets.Length][];
-            var originalAttributes = new FileAttributes[targets.Length];
-            for (int i = 0; i < targets.Length; ++i)
+            var originals = new byte[count][];
+            var originalAttributes = new FileAttributes[count];
+            for (int i = 0; i < count; ++i)
             {
                 if (attributes[i] == "-") continue;
                 int attr;
@@ -382,14 +427,14 @@ namespace FO4Relay
             {
                 string snapshot = Path.Combine(root, "profile-recovered-" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(snapshot);
-                WriteNew(Path.Combine(snapshot, "targets"), Lines(targets));
-                for (int i = 0; i < targets.Length; ++i)
+                WriteNew(Path.Combine(snapshot, "targets"), Lines(savedTargets));
+                for (int i = 0; i < count; ++i)
                     if (ProfileAttributes(targets[i]).HasValue)
                         WriteNew(BackupName(snapshot, i), File.ReadAllBytes(targets[i]));
             }
 
             RequireGameClosed();
-            for (int i = 0; i < targets.Length; ++i)
+            for (int i = 0; i < count; ++i)
             {
                 if (originals[i] != null)
                 {

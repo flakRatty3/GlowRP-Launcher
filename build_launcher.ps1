@@ -24,7 +24,7 @@ $resources = foreach ($name in $sceneNames) {
 $target = [IO.Path]::GetFullPath($OutputPath)
 Push-Location (Join-Path $PSScriptRoot 'installer')
 try {
-    & $compiler -nologo -target:winexe "-out:$target" -win32icon:GlowRP.ico `
+    & $compiler -nologo -target:winexe "-out:$target" -win32icon:GlowRP.ico -win32manifest:GlowRP.manifest `
         -reference:System.dll -reference:System.Core.dll -reference:System.Drawing.dll `
         -reference:System.Windows.Forms.dll -reference:System.Net.dll `
         -resource:GlowRPLogo.png @resources *.cs
