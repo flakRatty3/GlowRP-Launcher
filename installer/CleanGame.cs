@@ -18,6 +18,7 @@ namespace FO4Relay
         const string MarkerText = "Glow RP managed game v1";
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+        static readonly Regex MipCache = new Regex(@"^Data\\GlowGraphics\\Cache\\[0-9a-f]{64}\.dds(?:\.tmp)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex AddressLibrary = new Regex(@"^version-\d+-\d+-\d+-\d+\.bin$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         // LogInit falls back to a per-process log when the normal loader log is busy.
         static readonly Regex GameOutput = new Regex(@"^(ScreenShot\d+\.png|FO4RelayLoader(?:-pid[0-9]{1,10})?\.log|Fallout4\.exeDataF4SEPluginsFO4RPChar-gunparts\.ini)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -228,7 +229,7 @@ namespace FO4Relay
                 return Paths.Equals(rel, Marker) || Paths.Equals(rel, LockFile) ||
                     Paths.Equals(rel, ManifestFile) || Paths.Equals(rel, PendingFile) || Paths.Equals(rel, ManifestFile + ".tmp") ||
                     Paths.Equals(rel, PendingFile + ".tmp") || GameOutput.IsMatch(rel);
-            if (PortraitCache.IsMatch(rel)) return true;
+            if (PortraitCache.IsMatch(rel) || MipCache.IsMatch(rel)) return true;
             const string plugins = @"Data\F4SE\Plugins\";
             if (!rel.StartsWith(plugins, StringComparison.OrdinalIgnoreCase)) return false;
             string name = rel.Substring(plugins.Length);

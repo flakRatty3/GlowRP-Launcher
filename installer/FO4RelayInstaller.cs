@@ -142,7 +142,7 @@ namespace FO4Relay
         bool _launcherUpdateInProgress = false;
         readonly bool _shotMode;      // --screenshot: no timers, no network, no detection
 
-        // The VPS since 2026-11-20.
+        // The VPS since 2026-11-20 (was the owner's PC, 73.117.128.39: see LEGACY_SERVER_HOSTS).
         static string SERVER_HOST = "135.148.218.81";
         static int UPDATE_PORT = 7780;
         static string STATUS_URL = "https://glowrp.online/status.json";   // players online + news

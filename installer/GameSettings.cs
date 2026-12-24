@@ -34,11 +34,22 @@ namespace FO4Relay
         const string RegKey = @"Software\GlowRP\Launcher";
         const string RegPreset = "RecommendedGraphics";
 
+        // The private owner launcher runs the real game. Only its temporary
+        // session profile and restore journal need Windows' real known folders.
+        public static string ProfileFolder(Environment.SpecialFolder folder)
+        {
+#if OWNER_TEST
+            return Environment.GetFolderPath(folder);
+#else
+            return LocalTest.Folder(folder);
+#endif
+        }
+
         public static string MyGamesDir
         {
             get
             {
-                return Path.Combine(LocalTest.Folder(Environment.SpecialFolder.MyDocuments),
+                return Path.Combine(ProfileFolder(Environment.SpecialFolder.MyDocuments),
                                     "My Games", "Fallout4");
             }
         }

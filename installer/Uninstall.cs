@@ -262,6 +262,7 @@ namespace FO4Relay
             if (!File.Exists(Path.Combine(root, Marker))) return;
             using (var game = Open(source, false))
             {
+                GraphicsAssets.Recover(root);
                 var owned = new HashSet<string>(Paths);
                 try { owned.UnionWith(game.PriorPaths()); }
                 catch (InvalidDataException) { /* Incomplete install. Recover by known names and linked file identities. */ }

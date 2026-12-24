@@ -430,7 +430,7 @@ namespace FO4Relay
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        static extern bool CreateHardLink(string link, string existing, IntPtr security);
+        internal static extern bool CreateHardLink(string link, string existing, IntPtr security);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern bool MoveFileEx(string existing, string replacement, uint flags);
         [DllImport("kernel32.dll", SetLastError = true)]

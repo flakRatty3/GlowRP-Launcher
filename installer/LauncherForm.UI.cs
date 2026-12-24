@@ -155,8 +155,26 @@ namespace FO4Relay
             FitToDisplay(dpi > 0 ? dpi : 96f, Bounds, true);
         }
 
+        bool titlePickerOpen;
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x8000 + 0x475) // WM_APP + 0x475, RPChar.TitleGraphics
+            {
+                if (!titlePickerOpen && Enabled && !Disposing && IsHandleCreated)
+                {
+                    titlePickerOpen = true;
+                    BeginInvoke((Action)(() => {
+                        try
+                        {
+                            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                            Activate();
+                            ChooseGraphics(true);
+                        }
+                        finally { titlePickerOpen = false; }
+                    }));
+                }
+                return;
+            }
             const int WM_DPICHANGED = 0x02E0;
             if (m.Msg == WM_DPICHANGED && m.LParam != IntPtr.Zero && !_shotMode && _cw > 0)
             {
@@ -275,6 +293,7 @@ namespace FO4Relay
             }
             btnChange    = AddButton(M(64, 625, 150, 40), 0, BrowseForGame);
             btnInstall   = AddButton(M(226, 625, 170, 40), 0, StartInstall);
+            btnGraphics  = AddButton(M(408, 625, 145, 40), 0, () => ChooseGraphics(true));
             btnUninstall = AddButton(M(976, 625, 140, 40), 1, ConfirmAndStartUninstall);
             btnRetest    = AddButton(M(976, 504, 140, 36), 0, RetestServers);
             btnMin       = AddButton(M(1071, 8, 34, 34), 3, () => WindowState = FormWindowState.Minimized);
@@ -295,6 +314,7 @@ namespace FO4Relay
             btnMain.Visible = btnAuto.Visible = v == 0;
             foreach (var b in btnDl) b.Visible = v == 0;
             btnChange.Visible = btnInstall.Visible = btnUninstall.Visible = v == 1;
+            btnGraphics.Visible = v == 1;
             btnRetest.Visible = v == 2;
 #if OWNER_TEST
             btnChange.Visible = btnInstall.Visible = btnUninstall.Visible = btnAuto.Visible = false;
@@ -555,6 +575,7 @@ namespace FO4Relay
                     {
                         if (!btn.Visible) continue;
                         string cap = btn == btnMain ? MainCaption() : btn == btnInstall ? "REPAIR" :
+                                     btn == btnGraphics ? "GRAPHICS" :
                                      btn == btnUninstall ? "UNINSTALL" : btn == btnChange ? "CHANGE" :
                                      btn == btnStat ? "HOME" : btn == btnData ? "FILES" : btn == btnLink ? "CONNECTION" :
                                      btn == btnAuto ? "AUTO" : btn == btnRetest ? "TEST AGAIN" : btn == btnMin ? "_" : btn == btnClose ? "X" : "";
@@ -874,11 +895,12 @@ namespace FO4Relay
             T(g, MidEllipsis(g, lblPathValue.Text ?? "", F_PATH, well.Width - MK(28)), F_PATH, WHITE, well.X + MK(14), well.Y + MK(10));
             DrawGhost(g, btnChange, "CHANGE FOLDER", false);
             DrawGhost(g, btnInstall, "REPAIR ALL FILES", false);
+            DrawGhost(g, btnGraphics, "GRAPHICS", false);
             DrawGhost(g, btnUninstall, "UNINSTALL", true);
 #if OWNER_TEST
-            T(g, "Private game copy. Updates and file changes are disabled.", F_LINE, SOFT, MK(64), MK(636));
+            T(g, "Private game copy", F_LINE, SOFT, MK(64), MK(636));
 #else
-            T(g, "Uninstall removes Glow RP from both managed and older Steam installs.", F_META, SOFT, MK(412), MK(636));
+            T(g, "Uninstall also cleans older Steam installs.", F_META, SOFT, MK(569), MK(636));
 #endif
         }
 

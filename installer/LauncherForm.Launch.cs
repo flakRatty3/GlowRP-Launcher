@@ -179,6 +179,25 @@ namespace FO4Relay
 #endif
         }
 
+        // Fallout renders at the physical iSize written by GameSettings, but
+        // its title video uses the Windows client rectangle. Without DPI
+        // awareness a 4K desktop at 150% reports only 2560x1440 to the game.
+        // The loader passes this environment to Fallout4.exe at CreateProcess.
+        // Keep it local to this launch.
+        internal static void UseNativeGamePixels(ProcessStartInfo start)
+        {
+            const string key = "__COMPAT_LAYER";
+            var layers = (start.EnvironmentVariables[key] ?? "").Split(
+                new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var keep = layers.Where(x => !x.Equals("DPIUNAWARE", StringComparison.OrdinalIgnoreCase) &&
+                                         !x.Equals("GDIDPISCALING", StringComparison.OrdinalIgnoreCase) &&
+                                         !x.Equals("HIGHDPIAWARE", StringComparison.OrdinalIgnoreCase));
+            start.EnvironmentVariables[key] = string.Join(" ", keep.Concat(new[] { "HIGHDPIAWARE" }));
+        }
+
+#if OWNER_TEST
+        bool ownerProfileActive;
+#endif
         void LaunchGame(CleanGame managed = null)
         {
             string gamePath = managed == null ? txtPath.Text : managed.Root;
@@ -227,13 +246,31 @@ namespace FO4Relay
             // loader never needs admin, and a launcher that can start an elevated child
             // is one more thing scanners score. If Windows refuses, say why.
             CleanProfile profile = null;
+            GraphicsAssets graphics = null;
             try
             {
-                if (managed != null)
+                bool prepare = managed != null;
+#if OWNER_TEST
+                // Both private clients share the first session's profile.
+                prepare = !ownerProfileActive;
+#endif
+                if (prepare)
                 {
+                    if (!ChooseGraphics(false))
+                    {
+                        SetState(LauncherState.Ready, "");
+                        return;
+                    }
                     profile = ProfileRecovery.Run(() => CleanProfile.Begin(gamePath));
                     SetStatusLine("Settings: " + GameSettings.PrepareForLaunch(gamePath), ACCENT);
+                    profile.ApplyGraphics(GraphicsOptions.Overrides(graphicsMode));
+#if OWNER_TEST
+                    GraphicsAssets.Recover(gamePath);
+#endif
+                    graphics = LoadGraphics(gamePath);
+#if !OWNER_TEST
                     MigrateServerHost(gamePath);
+#endif
                 }
                 var start = new ProcessStartInfo
                 {
@@ -249,11 +286,18 @@ namespace FO4Relay
                     ? (servers == null ? "us" : servers.ActiveId) : DlServerPick;
                 start.EnvironmentVariables["GLOWRP_VOICE_REGION"] = region == "eu" ? "eu" : "us";
 #endif
+                // The loader and game inherit this window for the title's Graphics button.
+                start.EnvironmentVariables["GLOWRP_GRAPHICS_WINDOW"] = Handle.ToInt64().ToString();
+                UseNativeGamePixels(start);
                 var process = Process.Start(start);
                 if (process == null) throw new IOException("Windows did not start the Glow game loader.");
                 if (profile != null)
                 {
-                    WatchCleanSession(process, profile, managed);
+                    WatchCleanSession(process, profile, managed, graphics);
+                    graphics = null;
+#if OWNER_TEST
+                    ownerProfileActive = true;
+#endif
                     profile = null;
                     managed = null;
                     lblStatusLine.Text = "Clean Glow session started. Your Fallout 4 profile returns when you exit.";
@@ -275,13 +319,17 @@ namespace FO4Relay
             }
             finally
             {
-                try { if (profile != null) profile.Dispose(); }
+                try
+                {
+                    try { if (graphics != null) graphics.Dispose(); }
+                    finally { if (profile != null) profile.Dispose(); }
+                }
                 catch (Exception ex) { SetState(LauncherState.Error, ex.Message); }
                 finally { if (managed != null) managed.Dispose(); }
             }
         }
 
-        void WatchCleanSession(Process loader, CleanProfile profile, CleanGame managed)
+        void WatchCleanSession(Process loader, CleanProfile profile, CleanGame managed, GraphicsAssets graphics)
         {
             var watcher = new System.Threading.Thread(() =>
             {
@@ -300,15 +348,22 @@ namespace FO4Relay
                 catch (Exception ex) { error = ex.Message; }
                 finally
                 {
-                    try { profile.Dispose(); }
+                    try
+                    {
+                        try { graphics.Dispose(); }
+                        finally { profile.Dispose(); }
+                    }
                     catch (Exception ex) { error = ex.Message; }
-                    finally { managed.Dispose(); }
+                    finally { if (managed != null) managed.Dispose(); }
                 }
                 if (IsDisposed || !IsHandleCreated) return;
                 try
                 {
                     BeginInvoke((Action)(() =>
                     {
+#if OWNER_TEST
+                        ownerProfileActive = false;
+#endif
                         if (error != null) SetState(LauncherState.Error, error);
                         else { VerifyFiles(); SetStatusLine("Fallout 4 profile restored.", ACCENT); }
                     }));
@@ -319,8 +374,8 @@ namespace FO4Relay
         }
 
         // Server addresses that INIs written by an older launcher may still hold.
-        // The public source substitutes a documentation address for a retired host.
-        static readonly string[] LEGACY_SERVER_HOSTS = { "198.51.100.10" };
+        // 73.117.128.39 = the owner's home PC, the server until 2026-11-20.
+        static readonly string[] LEGACY_SERVER_HOSTS = { "73.117.128.39" };
 
         // The game reads the server address from FO4Relay.ini [Relay] and
         // FO4RPChar.ini [Server] ServerHost=, which only the install step writes,

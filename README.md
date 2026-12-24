@@ -17,6 +17,10 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\GlowRP-Launcher.zip
 Get-AuthenticodeSignature -LiteralPath '.\Glow RP.exe'
 ```
 
+## Graphics
+
+On first launch, choose Performance, Vanilla or High. You can change your choice under **Files > Graphics** or from the title screen. Restart the game to apply it. VRAM estimates depend on resolution and the scene.
+
 ## Return to vanilla Fallout 4
 
 1. Close Fallout 4 and its loader. Extract the current launcher and open **Glow RP.exe**.
@@ -35,7 +39,7 @@ The uninstaller removes the managed install's links and Glow content. It moves r
 
 The launcher finds your Steam installation, prepares a managed game folder and temporarily switches the Fallout 4 profile. It checks for updates, fetches game files from Glow infrastructure, starts the Glow loader, and restores the profile when the session ends. It also sends recent client, loader and crash logs to Glow for troubleshooting. Log uploads can continue after the window closes.
 
-GitHub hosts the initial launcher download. Version 1.5.3.4 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
+GitHub hosts the initial launcher download. Version 1.5.3.5 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
 
 ## Build from source
 

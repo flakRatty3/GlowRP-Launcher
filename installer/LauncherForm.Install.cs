@@ -226,6 +226,7 @@ namespace FO4Relay
             try
             {
                 game = CleanGame.Open(request.Source);
+                GraphicsAssets.Recover(game.Root);
                 string[] lines;
                 bool online = true;
                 try

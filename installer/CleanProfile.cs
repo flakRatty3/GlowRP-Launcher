@@ -46,7 +46,7 @@ namespace FO4Relay
             this.lease = lease;
             journal = Path.Combine(root, "profile-restore");
             string docs = GameSettings.MyGamesDir;
-            string app = Path.Combine(LocalTest.Folder(Environment.SpecialFolder.LocalApplicationData), "Fallout4");
+            string app = Path.Combine(GameSettings.ProfileFolder(Environment.SpecialFolder.LocalApplicationData), "Fallout4");
             targets = new[]
             {
                 Path.Combine(docs, "Fallout4.ini"),
@@ -85,7 +85,7 @@ namespace FO4Relay
 
         static string ProfileRoot()
         {
-            return Path.Combine(LocalTest.Folder(Environment.SpecialFolder.LocalApplicationData), "GlowRP", "CleanProfile");
+            return Path.Combine(GameSettings.ProfileFolder(Environment.SpecialFolder.LocalApplicationData), "GlowRP", "CleanProfile");
         }
 
         static FileStream Acquire(string root)
@@ -293,7 +293,13 @@ namespace FO4Relay
 
         string StoredPreferences
         {
-            get { return Path.Combine(root, "Fallout4Prefs.ini"); }
+            get {
+#if OWNER_TEST
+                return Path.Combine(LocalTest.Root, "OwnerPrefs.ini");
+#else
+                return Path.Combine(root, "Fallout4Prefs.ini");
+#endif
+            }
         }
 
         // Carry over known, numeric game preferences. Archive paths, plugin
@@ -369,6 +375,28 @@ namespace FO4Relay
             prefs.Save(target);
         }
 
+        // Remember exactly the settings the preset overrides. The normal
+        // profile can still retain unrelated changes such as volume or FOV.
+        readonly GameSettings.Ini graphicsBase = new GameSettings.Ini();
+
+        public void ApplyGraphics(GameSettings.Ini changes)
+        {
+            if (changes == null) return;
+            var prefs = GameSettings.Ini.Load(targets[1]);
+            foreach (var section in changes.Sections)
+            {
+                var current = prefs.Get(section.Name, true);
+                foreach (var entry in section.Keys)
+                {
+                    var previous = current.Keys.FirstOrDefault(k =>
+                        string.Equals(k.Key, entry.Key, StringComparison.OrdinalIgnoreCase));
+                    graphicsBase.Set(section.Name, entry.Key, previous.Value);
+                    prefs.Set(section.Name, entry.Key, entry.Value);
+                }
+            }
+            prefs.Save(targets[1]);
+        }
+
         public void KeepPreferences()
         {
             keepPreferences = true;
@@ -380,6 +408,9 @@ namespace FO4Relay
             {
                 if (!ProfileAttributes(targets[1]).HasValue) return;
                 var current = GameSettings.Ini.Load(targets[1]);
+                foreach (var section in graphicsBase.Sections)
+                    foreach (var original in section.Keys)
+                        current.Set(section.Name, original.Key, original.Value);
                 var clean = FilterPreferences(current);
                 clean.Set("General", GamepadSetting, ReadGamepad(current.Get("General", false)) ?? initialGamepad);
                 clean.Get("General", true).Other.Add(ManagedGamepadVersion);
