@@ -222,7 +222,7 @@ namespace FO4Relay
             {
                 if (managed != null)
                 {
-                    profile = CleanProfile.Begin(gamePath);
+                    profile = ProfileRecovery.Run(() => CleanProfile.Begin(gamePath));
                     SetStatusLine("Settings: " + GameSettings.PrepareForLaunch(gamePath), ACCENT);
                     MigrateServerHost(gamePath);
                 }

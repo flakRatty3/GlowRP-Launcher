@@ -19,7 +19,8 @@ namespace FO4Relay
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
         static readonly Regex AddressLibrary = new Regex(@"^version-\d+-\d+-\d+-\d+\.bin$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        static readonly Regex GameOutput = new Regex(@"^(ScreenShot\d+\.png|FO4RelayLoader\.log|Fallout4\.exeDataF4SEPluginsFO4RPChar-gunparts\.ini)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // LogInit falls back to a per-process log when the normal loader log is busy.
+        static readonly Regex GameOutput = new Regex(@"^(ScreenShot\d+\.png|FO4RelayLoader(?:-pid[0-9]{1,10})?\.log|Fallout4\.exeDataF4SEPluginsFO4RPChar-gunparts\.ini)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex PluginOutput = new Regex(@"^(FO4(Relay|RPChar)(-[a-z0-9_-]+|_[a-z0-9_-]+)?\.(ini|txt|log|json|dmp)|FO4(Relay|RPChar)\.dll\.in-use-[a-z0-9-]+\.old)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex GameCapture = new Regex(@"^FO4Relay-(gaitcycles\.bin(\.tmp\d+)?|bonecap-pid\d+\.bin)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex BuildPicture = new Regex(@"^Data\\Textures\\Interface\\RPBuild\\(_pack\.txt|[0-9a-f]{8}_d\.dds(\.\d+\.tmp)?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

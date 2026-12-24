@@ -21,6 +21,7 @@ namespace FO4Relay
         readonly object launcherUpdateLock = new object();
         ManagedUpdate pendingLauncherAction;
         DateTime lastLauncherCheck = DateTime.MinValue;
+        string olderLauncherHash;
         bool resumedLauncherAction;
 
         static bool LauncherUpdatesEnabled()
@@ -132,14 +133,23 @@ namespace FO4Relay
                 string localHash = ComputeSha256(exePath);
                 if (string.Equals(remoteHash, localHash, StringComparison.OrdinalIgnoreCase))
                     _launcherNote = "hash " + localHash.Substring(0, 6) + "... matches the relay";
+                else if (string.Equals(remoteHash, olderLauncherHash, StringComparison.OrdinalIgnoreCase))
+                    _launcherNote = "Waiting for the update server to catch up.";
                 else
                 {
                     _launcherNote = "hash " + localHash.Substring(0, 6) + "... update available";
-                    BeginInvoke(new Action(() => SetStatusLine("Launcher update available — downloading...", AMBER)));
                     newPath = exePath + "." + Guid.NewGuid().ToString("N") + ".new";
                     RelayHttp.GetToFile(baseUrl + "/launcher/file", newPath, null);
                     if (!string.Equals(ComputeSha256(newPath), remoteHash, StringComparison.OrdinalIgnoreCase))
                         throw new IOException("Launcher update hash mismatch.");
+                    // A GitHub release can reach players before the launcher feed catches up.
+                    if (LauncherVersion(newPath) < LauncherVersion(exePath))
+                    {
+                        olderLauncherHash = remoteHash;
+                        DeleteLauncherDownload(newPath);
+                        newPath = null;
+                        _launcherNote = "Waiting for the update server to catch up.";
+                    }
                 }
             }
             catch (Exception ex)
@@ -154,6 +164,12 @@ namespace FO4Relay
                 DeleteLauncherDownload(newPath);
                 lock (launcherUpdateLock) _launcherUpdateInProgress = false;
             }
+        }
+
+        static Version LauncherVersion(string path)
+        {
+            var v = FileVersionInfo.GetVersionInfo(path);
+            return new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart, v.FilePrivatePart);
         }
 
         static void DeleteLauncherDownload(string path)

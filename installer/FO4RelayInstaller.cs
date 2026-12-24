@@ -69,7 +69,10 @@ namespace FO4Relay
 
         static bool RecoverInterruptedProfile()
         {
-            try { CleanProfile.RecoverIfNeeded(); return true; }
+            try
+            {
+                return ProfileRecovery.Run(() => { CleanProfile.RecoverIfNeeded(); return true; });
+            }
             catch (Exception ex)
             {
                 MessageBox.Show(ex.Message, "Restore Fallout 4 profile", MessageBoxButtons.OK, MessageBoxIcon.Error);

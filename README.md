@@ -17,11 +17,16 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\GlowRP-Launcher.zip
 Get-AuthenticodeSignature -LiteralPath '.\Glow RP.exe'
 ```
 
+## Launcher troubleshooting
+
+- **Numbered loader logs**. Version 1.5.3.3 recognizes Glow's own files such as `FO4RelayLoader-pid12345.log` in the root of `Glow RP Managed`. Leave them in place. If a different file blocks launch, send staff the exact filename before moving anything.
+- **OneDrive**. If Windows cannot open your synced Fallout 4 settings, the launcher can open OneDrive for you. Sign in, resume syncing, and right-click `Documents\My Games\Fallout4` in File Explorer. Choose **Always keep on this device**. Wait for the green checkmark and select **Retry**.
+
 ## What runs on your PC
 
 The launcher finds your Steam installation, prepares a managed game folder and temporarily switches the Fallout 4 profile. It checks for updates, fetches game files from Glow infrastructure, starts the Glow loader, and restores the profile when the session ends. It also sends recent client, loader and crash logs to Glow for troubleshooting. Log uploads can continue after the window closes.
 
-GitHub hosts the initial launcher download. Version 1.5.3.2 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
+GitHub hosts the initial launcher download. Version 1.5.3.3 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
 
 ## Build from source
 
