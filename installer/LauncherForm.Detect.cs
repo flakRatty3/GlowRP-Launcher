@@ -330,6 +330,7 @@ namespace FO4Relay
         // ---- Linux (Wine / Proton): the Steam client is not in the prefix's registry, the disk is Z: ----
         static bool UnderWine()
         {
+            if (CleanSteamFiles.IsWine) return true;
             try
             {
                 if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WINEPREFIX")) ||
@@ -343,6 +344,9 @@ namespace FO4Relay
         string FindUnderWine(string root)
         {
             string hit = TryDir("Proton", LinuxPath(root, Environment.GetEnvironmentVariable("STEAM_COMPAT_INSTALL_PATH")));
+            string client = LinuxPath(root, Environment.GetEnvironmentVariable("STEAM_COMPAT_CLIENT_INSTALL_PATH"));
+            if (hit == null && !string.IsNullOrEmpty(client) && Directory.Exists(client))
+                hit = TryDir("Proton Steam library", FindInSteamFolder(client, root));
             string[] homes = new string[0];
             try { homes = Directory.GetDirectories(Path.Combine(root, "home")); }
             catch (Exception ex) { DetectLog("wine: no " + root + "home (" + ex.GetType().Name + ")"); }
@@ -450,6 +454,7 @@ namespace FO4Relay
                 txtPath.Text = path;
                 SaveGamePath(path);
                 VerifyFiles();
+                if (_view == 1) RefreshFileRows();
             }
         }
 

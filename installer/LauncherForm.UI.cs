@@ -893,8 +893,8 @@ namespace FO4Relay
             var well = M(64, 550, 1052, 40);
             using (var b = new SolidBrush(Color.FromArgb(150, 0, 0, 0))) g.FillRectangle(b, well);
             T(g, MidEllipsis(g, lblPathValue.Text ?? "", F_PATH, well.Width - MK(28)), F_PATH, WHITE, well.X + MK(14), well.Y + MK(10));
-            DrawGhost(g, btnChange, "CHANGE FOLDER", false);
-            DrawGhost(g, btnInstall, "REPAIR ALL FILES", false);
+            DrawGhost(g, btnChange, "CHANGE", false);
+            DrawGhost(g, btnInstall, "REPAIR", false);
             DrawGhost(g, btnGraphics, "GRAPHICS", false);
             DrawGhost(g, btnUninstall, "UNINSTALL", true);
 #if OWNER_TEST

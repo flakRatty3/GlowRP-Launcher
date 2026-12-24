@@ -366,10 +366,16 @@ namespace FO4Relay
                 {
                     BeginInvoke(new Action(() =>
                     {
+                        _rowsLoading = false;
+                        if (!string.Equals(gamePath, InstalledGamePath(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            // The player chose a folder while the file list was in flight.
+                            if (_view == 1) RefreshFileRows();
+                            return;
+                        }
                         _rows = rows;
                         _rowsFromServer = server;
                         _rowsHavePath = !string.IsNullOrEmpty(gamePath);
-                        _rowsLoading = false;
                         ScrollFileRows(0);
                         Invalidate();
                     }));
@@ -422,7 +428,7 @@ namespace FO4Relay
 
         void DrawFileList(Graphics g, RectangleF r)
         {
-            Panel(g, r, "Game files", _rowsLoading ? "Reading..." :
+            Panel(g, r, "Game files", _rowsLoading ? "Reading..." : !_rowsHavePath ? "Waiting for game folder" :
                 _rowsFromServer ? "Compared with the server's list" : "Checked against the built-in list");
 
             // missing / different files first, the rest in the list's own order
@@ -439,9 +445,10 @@ namespace FO4Relay
                 if (p && row.Size > 0) pendBytes += row.Size;
             }
             string sum = rows.Count == 0 ? (_rowsLoading ? "Reading the file list..." : "No file list.")
+                : !_rowsHavePath ? "Select your Steam Fallout 4 folder to check these files."
                 : todo.Count == 0 ? "All " + rows.Count + " files are in place."
                 : todo.Count + " of " + rows.Count + " files need a download" + (pendBytes > 0 ? " (" + FmtSize(pendBytes) + ")." : ".");
-            T(g, sum, F_BODY, todo.Count == 0 ? ACCENT : AMBER, r.X + 32, r.Y + 54);
+            T(g, sum, F_BODY, _rowsHavePath && todo.Count == 0 ? ACCENT : AMBER, r.X + 32, r.Y + 54);
             todo.AddRange(fine);
 
             float cy = r.Y + 94;

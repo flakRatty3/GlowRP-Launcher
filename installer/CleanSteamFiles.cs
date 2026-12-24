@@ -16,6 +16,10 @@ namespace FO4Relay
         const uint DepotPayload = 0x71f617d0, DepotMetadata = 0x1f4812be, DepotEnd = 0x32c415ab;
         const ulong DirectoryFlag = 64, InstallScriptFlag = 256, SymlinkFlag = 512;
         static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+        // Wine exposes the Unix filesystem as Z:\. Its root is a mount point, so
+        // GetFileAttributes can report both Directory and ReparsePoint for it.
+        // Check the runtime itself. Environment variables alone aren't proof.
+        internal static readonly bool IsWine = GetProcAddress(GetModuleHandle("ntdll.dll"), "wine_get_version") != IntPtr.Zero;
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         static readonly Regex VdfTokens = new Regex(@"\s*(?://[^\r\n]*|""((?:[^""\\]|\\.)*)""|([{}]))",
             RegexOptions.CultureInvariant);
@@ -129,6 +133,13 @@ namespace FO4Relay
 
             var cacheDirs = new List<string> { Path.Combine(steamApps.FullName, "depotcache"),
                 Path.Combine(steamApps.Parent.FullName, "depotcache") };
+            if (IsWine)
+            {
+                // A second library can keep its depot metadata with the native Steam client.
+                string client = Environment.GetEnvironmentVariable("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+                if (!string.IsNullOrEmpty(client) && client[0] == '/')
+                    cacheDirs.Add(Path.Combine(CanonicalRoot(@"Z:" + client.Replace('/', '\\')), "depotcache"));
+            }
             string launcherPath = Scalar(state, "LauncherPath");
             if (!string.IsNullOrEmpty(launcherPath) && Path.IsPathRooted(launcherPath))
                 cacheDirs.Add(Path.Combine(Path.GetDirectoryName(launcherPath), "depotcache"));
@@ -341,6 +352,12 @@ namespace FO4Relay
             return path.StartsWith(root.TrimEnd('\\', '/') + "\\", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static bool IsAllowedDirectory(string path, FileAttributes attributes, bool wine)
+        {
+            if ((attributes & FileAttributes.Directory) == 0) return false;
+            return (attributes & FileAttributes.ReparsePoint) == 0 || (wine && Names.Equals(path, @"Z:\"));
+        }
+
         static void CheckDirectory(string path, bool create)
         {
             string parent = Path.GetDirectoryName(path);
@@ -348,7 +365,7 @@ namespace FO4Relay
             try
             {
                 FileAttributes attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.Directory) == 0 || (attributes & FileAttributes.ReparsePoint) != 0)
+                if (!IsAllowedDirectory(path, attributes, IsWine))
                     throw new IOException("Expected an ordinary directory: " + path);
             }
             catch (FileNotFoundException) when (create) { Directory.CreateDirectory(path); }
@@ -424,6 +441,10 @@ namespace FO4Relay
             }
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr GetModuleHandle(string module);
+        [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+        static extern IntPtr GetProcAddress(IntPtr module, string name);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern SafeFileHandle CreateFile(string name, uint access, FileShare share, IntPtr security,
             FileMode mode, uint flags, IntPtr template);

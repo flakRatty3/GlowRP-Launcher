@@ -24,6 +24,20 @@ namespace FO4Relay
 
         static void Main()
         {
+            var mount = FileAttributes.Directory | FileAttributes.ReparsePoint;
+            Check(CleanSteamFiles.IsAllowedDirectory(@"Z:\", mount, true), "Wine root mount");
+            Check(CleanSteamFiles.IsAllowedDirectory(@"z:\", mount, true), "lowercase Wine root");
+            Check(!CleanSteamFiles.IsAllowedDirectory(@"Z:\", mount, false), "native Windows Z drive remains protected");
+            Check(!CleanSteamFiles.IsAllowedDirectory(@"Z:\", FileAttributes.ReparsePoint, true), "root must be a directory");
+            foreach (var path in new[] { @"C:\", @"Z:\home", @"Z:\home\Steam\steamapps\common\Fallout 4\Data",
+                                         @"Z:\home\Steam\steamapps\common\Glow RP Managed", @"\\host\share\" })
+            {
+                Check(!CleanSteamFiles.IsAllowedDirectory(path, mount, true), "unexpected linked directory " + path);
+                Check(CleanSteamFiles.IsAllowedDirectory(path, FileAttributes.Directory, true), "normal directory " + path);
+            }
+            Check(LinuxPath(@"Z:\", "/home/test/Games/Steam/steamapps/common/Fallout 4") ==
+                  @"Z:\home\test\Games\Steam\steamapps\common\Fallout 4", "Proton Steam path mapping");
+            Console.WriteLine("Proton directory policy and Steam path checks passed.");
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var root = Path.GetFullPath("sandbox");
             Directory.CreateDirectory(root);
