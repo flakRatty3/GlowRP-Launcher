@@ -472,7 +472,8 @@ namespace FO4Relay
             else
             {
                 SetState(LauncherState.NeedsInstall, "Set up a separate Glow install from your Steam files.");
-                btnUninstall.Enabled = false;
+                // Older launches wrote to Steam directly. Keep cleanup available even after a partial removal.
+                btnUninstall.Enabled = true;
             }
 #else
             string gamePath = txtPath.Text;

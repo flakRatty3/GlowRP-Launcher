@@ -13,6 +13,6 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyCompany("Glow RP")]
 [assembly: AssemblyProduct("Glow RP Launcher")]
 [assembly: AssemblyCopyright("Glow RP 2026")]
-[assembly: AssemblyVersion("1.5.3.3")]
-[assembly: AssemblyFileVersion("1.5.3.3")]
+[assembly: AssemblyVersion("1.5.3.4")]
+[assembly: AssemblyFileVersion("1.5.3.4")]
 [assembly: ComVisible(false)]

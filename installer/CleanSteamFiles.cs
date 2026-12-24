@@ -391,6 +391,11 @@ namespace FO4Relay
             }
         }
 
+        internal static bool SameFile(string a, string b)
+        {
+            return Identity(a).Matches(Identity(b));
+        }
+
         static FileIdentity Identity(string path)
         {
             const uint openReparsePoint = 0x00200000;

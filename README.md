@@ -17,6 +17,15 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\GlowRP-Launcher.zip
 Get-AuthenticodeSignature -LiteralPath '.\Glow RP.exe'
 ```
 
+## Return to vanilla Fallout 4
+
+1. Close Fallout 4 and its loader. Extract the current launcher and open **Glow RP.exe**.
+2. Choose **Files > Uninstall**. This also works after an older uninstall, without reinstalling Glow.
+3. If prompted, let Steam verify Fallout 4 to restore missing original videos. Verification can update the game. You can also do this in **Fallout 4 > Properties > Installed Files > Verify integrity of game files**.
+4. Start Fallout 4 through Steam. Choosing Play in the Glow launcher will install Glow again.
+
+The uninstaller removes the managed install's links and Glow content. It moves recognized legacy files out of the Steam game folder into a backup beside it, and keeps saves and screenshots. A mod manager can put deployed files back. Disable any separate Glow package there before launching vanilla.
+
 ## Launcher troubleshooting
 
 - **Numbered loader logs**. Version 1.5.3.3 recognizes Glow's own files such as `FO4RelayLoader-pid12345.log` in the root of `Glow RP Managed`. Leave them in place. If a different file blocks launch, send staff the exact filename before moving anything.
@@ -26,7 +35,7 @@ Get-AuthenticodeSignature -LiteralPath '.\Glow RP.exe'
 
 The launcher finds your Steam installation, prepares a managed game folder and temporarily switches the Fallout 4 profile. It checks for updates, fetches game files from Glow infrastructure, starts the Glow loader, and restores the profile when the session ends. It also sends recent client, loader and crash logs to Glow for troubleshooting. Log uploads can continue after the window closes.
 
-GitHub hosts the initial launcher download. Version 1.5.3.3 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
+GitHub hosts the initial launcher download. Version 1.5.3.4 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
 
 ## Build from source
 

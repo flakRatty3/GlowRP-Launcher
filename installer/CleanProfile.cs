@@ -12,7 +12,7 @@ namespace FO4Relay
 {
     // Fallout 4 reads these files from Windows' real profile folders. Lease
     // them only while Glow runs and journal the originals before any swap.
-    sealed class CleanProfile : IDisposable
+    sealed partial class CleanProfile : IDisposable
     {
         static readonly Encoding Utf8 = new UTF8Encoding(false);
         const string GamepadSetting = "bGamepadEnable";

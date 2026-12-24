@@ -878,7 +878,7 @@ namespace FO4Relay
 #if OWNER_TEST
             T(g, "Private game copy. Updates and file changes are disabled.", F_LINE, SOFT, MK(64), MK(636));
 #else
-            T(g, "Repair downloads every file again. Uninstall removes Glow RP from the game folder.", F_META, SOFT, MK(412), MK(636));
+            T(g, "Uninstall removes Glow RP from both managed and older Steam installs.", F_META, SOFT, MK(412), MK(636));
 #endif
         }
 

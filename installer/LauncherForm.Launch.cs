@@ -24,7 +24,7 @@ namespace FO4Relay
                 "This will remove FO4Relay, FO4RPChar, MasterRPmap, FO4RelayLoader, and all associated files from your Fallout 4 install.\n\n" +
                 "Save games and your Fallout 4 base game files are NOT affected.\n\n" +
 #else
-                "This will remove the downloaded Glow files from the managed Glow folder. Your Steam installation and saves are kept.\n\n" +
+                "Remove Glow RP from the managed folder and clean up previous installs in Fallout 4?\n\nLegacy files will be moved to a backup beside Fallout 4. Saves are kept. Steam may need to restore the original videos.\n\n" +
 #endif
                 "Continue?",
                 "Confirm Uninstall",
@@ -55,22 +55,7 @@ namespace FO4Relay
         void UninstallWorker_DoWork(object sender, DoWorkEventArgs e)
         {
 #if !OWNER_TEST
-            var failures = new List<string>();
-            int removed = 0;
-            try
-            {
-                using (var managed = CleanGame.Open((string)e.Argument, false))
-                {
-                    foreach (string rel in managed.PriorPaths())
-                    {
-                        string file = Path.Combine(managed.Root, rel);
-                        CleanGame.CheckPath(managed.Root, file);
-                        if (File.Exists(file)) { File.Delete(file); ++removed; }
-                    }
-                }
-            }
-            catch (Exception ex) { failures.Add(ex.Message); }
-            e.Result = new object[] { removed, 0, failures };
+            e.Result = CleanGame.Uninstall((string)e.Argument, (pct, label) => uninstallWorker.ReportProgress(pct, label));
 #else
             string gamePath = (string)e.Argument;
             int total = ExpectedFiles.Length + 2;  // +2 for INIs
@@ -145,6 +130,29 @@ namespace FO4Relay
         void UninstallWorker_Completed(object sender, RunWorkerCompletedEventArgs e)
         {
             if (e.Error != null) { SetState(LauncherState.Error, e.Error.Message); return; }
+#if !OWNER_TEST
+            var removal = (CleanGame.Removal)e.Result;
+            VerifyFiles();
+            string details = "Removed " + removal.Count + " files.";
+            if (removal.Backup != null) details += "\n\nLegacy backup\n" + removal.Backup;
+            if (removal.Errors.Count > 0)
+            {
+                details += "\n\nSome files could not be removed. Close Fallout 4 and retry.\n" +
+                    string.Join("\n", removal.Errors.Take(3));
+                SetState(LauncherState.Error, removal.Errors[0]);
+            }
+            if (removal.SteamRepair)
+                details += "\n\nSteam needs to restore the original Fallout 4 videos. In Steam, open Fallout 4 > Properties > Installed Files > Verify integrity of game files. This can update your game.\n\nStart Steam verification now?";
+            var choice = MessageBox.Show(this, details, removal.Errors.Count > 0 ? "Glow cleanup incomplete" :
+                removal.SteamRepair ? "Restore Fallout 4 videos" : "Glow RP removed",
+                removal.SteamRepair ? MessageBoxButtons.YesNo : MessageBoxButtons.OK,
+                removal.Errors.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            if (choice == DialogResult.Yes)
+            {
+                try { Process.Start(new ProcessStartInfo("steam://validate/377160") { UseShellExecute = true }); }
+                catch (Exception ex) { MessageBox.Show(this, "Open Steam and verify Fallout 4 manually.\n" + ex.Message); }
+            }
+#else
             var result = (object[])e.Result;
             int deleted = (int)result[0];
             int skipped = (int)result[1];
@@ -168,6 +176,7 @@ namespace FO4Relay
 
             if (errors.Count > 0) SetState(LauncherState.Error, errors[0]);
             else VerifyFiles();
+#endif
         }
 
         void LaunchGame(CleanGame managed = null)

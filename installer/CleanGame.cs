@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace FO4Relay
 {
     // The Steam game is the source of stock files. Only the launcher-owned sibling is writable here.
-    sealed class CleanGame : IDisposable
+    sealed partial class CleanGame : IDisposable
     {
         const string Marker = ".glow-managed";
         const string LockFile = ".glow-install.lock";
