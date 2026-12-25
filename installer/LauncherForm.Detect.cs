@@ -352,7 +352,7 @@ namespace FO4Relay
             catch (Exception ex) { DetectLog("wine: no " + root + "home (" + ex.GetType().Name + ")"); }
             foreach (string home in homes)
             {
-                foreach (string steam in new[] { @".steam\steam", @".steam\root", @".local\share\Steam",
+                foreach (string steam in new[] { @"Games\Steam", @".steam\steam", @".steam\root", @".local\share\Steam",
                                                  @".var\app\com.valvesoftware.Steam\.local\share\Steam" })
                 {
                     if (hit != null) break;

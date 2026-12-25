@@ -16,8 +16,6 @@ namespace FO4Relay
         const uint DepotPayload = 0x71f617d0, DepotMetadata = 0x1f4812be, DepotEnd = 0x32c415ab;
         const ulong DirectoryFlag = 64, InstallScriptFlag = 256, SymlinkFlag = 512;
         static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-        // Wine exposes the Unix filesystem as Z:\. Its root is a mount point, so
-        // GetFileAttributes can report both Directory and ReparsePoint for it.
         // Check the runtime itself. Environment variables alone aren't proof.
         internal static readonly bool IsWine = GetProcAddress(GetModuleHandle("ntdll.dll"), "wine_get_version") != IntPtr.Zero;
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -33,14 +31,14 @@ namespace FO4Relay
             string managed = CanonicalRoot(managedGamePath);
             if (Names.Equals(source, managed) || IsInside(source, managed) || IsInside(managed, source))
                 throw new IOException("Choose a separate folder for the managed Glow install.");
-            CheckDirectory(source, false);
+            string boundary = SteamBoundary(source, IsWine);
             var catalog = InstalledFiles(source);
-            CheckDirectory(managed, true);
+            CheckDirectory(managed, true, boundary);
             // An interrupted link operation may leave a temporary name. Keep it outside
             // Fallout's directory so it can never affect the managed allowlist.
             string stage = managed + ".glow-steam-stage-" + Guid.NewGuid().ToString("N");
-            CheckDirectory(stage, true);
-            try { return PrepareFiles(source, managed, stage, progress, glowOverrides, catalog); }
+            CheckDirectory(stage, true, boundary);
+            try { return PrepareFiles(source, managed, stage, progress, glowOverrides, catalog, boundary); }
             finally
             {
                 try { Directory.Delete(stage); }
@@ -76,7 +74,7 @@ namespace FO4Relay
                 else if (resolved.StartsWith(@"\\?\", StringComparison.Ordinal))
                     resolved = resolved.Substring(4);
                 string source = CanonicalRoot(resolved);
-                CheckDirectory(source, false);
+                CheckDirectory(source, false, SteamBoundary(source, IsWine));
                 if (!CheckFile(Path.Combine(source, "Fallout4.exe")))
                     throw new IOException("Fallout4.exe is missing from the selected Steam folder: " + source);
                 return source;
@@ -84,7 +82,7 @@ namespace FO4Relay
         }
 
         static HashSet<string> PrepareFiles(string source, string managed, string stage, Action<string> progress,
-            ISet<string> glowOverrides, HashSet<string> catalog)
+            ISet<string> glowOverrides, HashSet<string> catalog, string boundary)
         {
             var paths = new HashSet<string>(Names);
             foreach (string rel in catalog)
@@ -102,8 +100,8 @@ namespace FO4Relay
                 try
                 {
                     string from = Path.Combine(source, rel), to = Path.Combine(managed, rel);
-                    CheckDirectory(Path.GetDirectoryName(from), false);
-                    CheckDirectory(Path.GetDirectoryName(to), true);
+                    CheckDirectory(Path.GetDirectoryName(from), false, boundary);
+                    CheckDirectory(Path.GetDirectoryName(to), true, boundary);
                     if (!CheckFile(from))
                         throw new FileNotFoundException("Steam file is missing: " + from);
                     var sourceId = Identity(from);
@@ -163,7 +161,9 @@ namespace FO4Relay
                 if (location == null)
                     throw new FileNotFoundException("Steam metadata is missing for depot " + depot +
                         ". Open Steam and verify Fallout 4 to restore its installed depot metadata.");
-                CheckDirectory(Path.GetDirectoryName(location), false);
+                string cache = CanonicalRoot(Path.GetDirectoryName(location));
+                CheckDirectory(cache, false, IsWine && cache.StartsWith(@"Z:\", StringComparison.OrdinalIgnoreCase)
+                    && Names.Equals(Path.GetFileName(cache), "depotcache") ? cache : null);
                 CheckFile(location);
                 result.UnionWith(ReadDepot(location, depot, manifest));
             }
@@ -352,20 +352,32 @@ namespace FO4Relay
             return path.StartsWith(root.TrimEnd('\\', '/') + "\\", StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static bool IsAllowedDirectory(string path, FileAttributes attributes, bool wine)
+        // Proton exposes Linux mounts (including /home and secondary disks) as
+        // reparse points. Start validation at the resolved Steam library's
+        // steamapps directory. Still inspect that directory and every child.
+        internal static string SteamBoundary(string source, bool wine)
         {
-            if ((attributes & FileAttributes.Directory) == 0) return false;
-            return (attributes & FileAttributes.ReparsePoint) == 0 || (wine && Names.Equals(path, @"Z:\"));
+            if (!wine || !source.StartsWith(@"Z:\", StringComparison.OrdinalIgnoreCase)) return null;
+            string common = Path.GetDirectoryName(source);
+            if (!Names.Equals(Path.GetFileName(common), "common")) return null;
+            string apps = Path.GetDirectoryName(common);
+            return Names.Equals(Path.GetFileName(apps), "steamapps") ? apps : null;
         }
 
-        static void CheckDirectory(string path, bool create)
+        internal static void CheckDirectory(string path, bool create, string boundary,
+            Func<string, FileAttributes> attributesOf = null)
         {
-            string parent = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(parent)) CheckDirectory(parent, create);
+            if (!Names.Equals(path, boundary))
+            {
+                string parent = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(parent)) CheckDirectory(parent, create, boundary, attributesOf);
+                else if (boundary != null) throw new IOException("Path outside the Steam library: " + path);
+            }
+            else create = false;
             try
             {
-                FileAttributes attributes = File.GetAttributes(path);
-                if (!IsAllowedDirectory(path, attributes, IsWine))
+                FileAttributes attributes = attributesOf == null ? File.GetAttributes(path) : attributesOf(path);
+                if ((attributes & FileAttributes.Directory) == 0 || (attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Expected an ordinary directory: " + path);
             }
             catch (FileNotFoundException) when (create) { Directory.CreateDirectory(path); }

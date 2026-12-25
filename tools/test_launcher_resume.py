@@ -22,22 +22,42 @@ namespace FO4Relay
             if (!ok) throw new Exception(message);
         }
 
-        static void Main()
+        static void CheckProtonPaths()
         {
+            const string apps = @"Z:\home\test\Games\Steam\steamapps";
+            const string game = apps + @"\common\Fallout 4";
+            const string managed = apps + @"\common\Glow RP Managed";
             var mount = FileAttributes.Directory | FileAttributes.ReparsePoint;
-            Check(CleanSteamFiles.IsAllowedDirectory(@"Z:\", mount, true), "Wine root mount");
-            Check(CleanSteamFiles.IsAllowedDirectory(@"z:\", mount, true), "lowercase Wine root");
-            Check(!CleanSteamFiles.IsAllowedDirectory(@"Z:\", mount, false), "native Windows Z drive remains protected");
-            Check(!CleanSteamFiles.IsAllowedDirectory(@"Z:\", FileAttributes.ReparsePoint, true), "root must be a directory");
-            foreach (var path in new[] { @"C:\", @"Z:\home", @"Z:\home\Steam\steamapps\common\Fallout 4\Data",
-                                         @"Z:\home\Steam\steamapps\common\Glow RP Managed", @"\\host\share\" })
+            var boundary = CleanSteamFiles.SteamBoundary(game, true);
+            Check(boundary == apps, "Proton library boundary");
+            Check(CleanSteamFiles.SteamBoundary(game, false) == null, "native Windows still checks the drive");
+            Check(CleanSteamFiles.SteamBoundary(@"Z:\home\test\common\Fallout 4", true) == null, "foreign path");
+            Check(CleanSteamFiles.SteamBoundary(@"z:\mnt\ssd\Library\steamapps\common\Fallout 4", true)
+                  == @"z:\mnt\ssd\Library\steamapps", "secondary Linux library");
+            Func<string, FileAttributes> mounted = p => p == @"Z:\" || p == @"Z:\home" ||
+                p == @"Z:\home\test\Games" ? mount : FileAttributes.Directory;
+            foreach (string path in new[] {game, game + @"\Data", managed, managed + @"\Data", managed + ".glow-steam-stage-test"})
+                CleanSteamFiles.CheckDirectory(path, false, boundary, mounted);
+            try { CleanSteamFiles.CheckDirectory(game, false, null, mounted); throw new Exception("accepted mounted Windows path"); }
+            catch (IOException) {}
+            try { CleanSteamFiles.CheckDirectory(@"Z:\home\elsewhere", false, boundary, mounted); throw new Exception("accepted foreign path"); }
+            catch (IOException) {}
+            foreach (string link in new[] {apps, apps + @"\common", game, game + @"\Data", managed, managed + @"\Data"})
             {
-                Check(!CleanSteamFiles.IsAllowedDirectory(path, mount, true), "unexpected linked directory " + path);
-                Check(CleanSteamFiles.IsAllowedDirectory(path, FileAttributes.Directory, true), "normal directory " + path);
+                var path = (link.StartsWith(managed) ? managed : game) + @"\Data\Textures";
+                try {
+                    CleanSteamFiles.CheckDirectory(path, false, boundary, p => p == link ? mount : mounted(p));
+                    throw new Exception("accepted linked directory " + link);
+                } catch (IOException ex) { Check(ex.Message.EndsWith(link), "wrong linked directory rejected"); }
             }
             Check(LinuxPath(@"Z:\", "/home/test/Games/Steam/steamapps/common/Fallout 4") ==
                   @"Z:\home\test\Games\Steam\steamapps\common\Fallout 4", "Proton Steam path mapping");
             Console.WriteLine("Proton directory policy and Steam path checks passed.");
+        }
+
+        static void Main()
+        {
+            CheckProtonPaths();
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var root = Path.GetFullPath("sandbox");
             Directory.CreateDirectory(root);
