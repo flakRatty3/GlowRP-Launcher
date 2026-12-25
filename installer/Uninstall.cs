@@ -264,6 +264,7 @@ namespace FO4Relay
             {
                 GraphicsAssets.Recover(root);
                 var owned = new HashSet<string>(Paths);
+                var copies = CleanSteamFiles.ReadCopies(root);
                 try { owned.UnionWith(game.PriorPaths()); }
                 catch (InvalidDataException) { /* Incomplete install. Recover by known names and linked file identities. */ }
                 var shared = new HashSet<string>(LegacyAssets.Files.Split(new[] {'\r','\n'}, StringSplitOptions.RemoveEmptyEntries)
@@ -281,7 +282,10 @@ namespace FO4Relay
                         continue;
                     }
                     string from = Path.Combine(source, rel);
-                    if (!rel.StartsWith("ScreenShot", StringComparison.OrdinalIgnoreCase) && File.Exists(from))
+                    if (rel.StartsWith("ScreenShot", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (copies.TryGetValue(rel, out string stamp) && CleanSteamFiles.MatchesCopy(Path.Combine(root, rel), stamp))
+                        owned.Add(rel);
+                    else if (File.Exists(from))
                     {
                         CheckPath(source, from);
                         if (CleanSteamFiles.SameFile(from, Path.Combine(root, rel))) owned.Add(rel);

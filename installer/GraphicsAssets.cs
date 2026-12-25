@@ -9,6 +9,12 @@ namespace FO4Relay
     // starting after a crash removes a link only if both Windows file IDs match.
     sealed class GraphicsAssets : IDisposable
     {
+        internal sealed class LinkFailure : IOException
+        {
+            internal LinkFailure(string path, int error)
+                : base("Could not load graphics asset " + path + " (error " + error + "). Choose Vanilla in Files > Graphics.") {}
+        }
+
         readonly List<KeyValuePair<string, string>> linked = new List<KeyValuePair<string, string>>();
         readonly string game;
 
@@ -71,8 +77,7 @@ namespace FO4Relay
                     Directory.CreateDirectory(Path.GetDirectoryName(pair.Value));
                     // CREATE_NEW semantics. Never replace an existing game asset.
                     if (!CleanSteamFiles.CreateHardLink(pair.Value, pair.Key, IntPtr.Zero))
-                        throw new IOException("Could not load graphics asset " + pair.Value +
-                            " (Windows error " + Marshal.GetLastWin32Error() + "). Choose Vanilla in Files > Graphics.");
+                        throw new LinkFailure(pair.Value, Marshal.GetLastWin32Error());
                     assets.linked.Add(pair);
                 }
                 return assets;

@@ -62,6 +62,12 @@ namespace FO4Relay {
             Put(managed+@"\FO4RelayLoader-pid456.log","log");
             Put(managed+@"\.glow-content-pending","partial");
             Check(CreateHardLink(managed+@"\Data\Fallout4.esm",esm,IntPtr.Zero),"fixture Steam hardlink");
+            const string archive = @"Data\Fallout4 - Meshes.ba2";
+            Put(Path.Combine(game,archive), "Steam meshes");
+            string stage = Directory.CreateDirectory(Path.Combine(args[0],"stage")).FullName;
+            CleanSteamFiles.PrepareFiles(game, managed, stage, null, null,
+                new System.Collections.Generic.HashSet<string>{archive}, null, (count,bytes,error)=>true, (temp,from)=>17);
+            Check(File.Exists(Path.Combine(managed,archive)), "fixture Steam copy");
         }
         Put(data+@"Video\GameIntro_V3_B.bk2","");
         Put(data+@"Video\GameIntro_V3_B.bk2.bak","");
@@ -79,6 +85,8 @@ namespace FO4Relay {
         Check(both.SteamRepair && !File.Exists(data+@"Video\GameIntro_V3_B.bk2"),"invalid video backup prompts Steam repair");
         if(args.Length>1) Check(new FileInfo(data+@"Video\MainMenuLoop.bk2").Length==322255456,"original Steam video restored");
         Check(!Directory.Exists(managed) && File.ReadAllText(esm)=="Fallout" && File.Exists(data+@"F4SE\Plugins\Other.dll"),"unlink only managed copy");
+        Check(!File.Exists(managed+@"\Data\Fallout4 - Meshes.ba2") && File.ReadAllText(data+"Fallout4 - Meshes.ba2")=="Steam meshes",
+            "uninstall cleans managed copy while preserving Steam");
         Check(Run(game).Count==0, "repeat cleanup");
         using(var g=CleanGame.Open(game)) {
             Put(managed+@"\ScreenShot123.png","user");

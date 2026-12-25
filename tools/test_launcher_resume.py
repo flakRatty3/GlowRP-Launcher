@@ -55,6 +55,51 @@ namespace FO4Relay
             Console.WriteLine("Proton directory policy and Steam path checks passed.");
         }
 
+        static void CheckSteamCopies(string root)
+        {
+            string source = Path.Combine(root, "Steam", "Fallout 4");
+            string stage = Path.Combine(root, "staging");
+            Directory.CreateDirectory(stage);
+            Directory.CreateDirectory(Path.Combine(source, "Data"));
+            const string meshes = @"Data\Fallout4 - Meshes.ba2", other = @"Data\Textures.ba2";
+            var catalog = new HashSet<string> { meshes, other, "Fallout4.exe" };
+            foreach (string rel in catalog) File.WriteAllText(Path.Combine(source, rel), "abcd");
+            File.WriteAllText(Path.Combine(source, "mod.dll"), "foreign");
+            using (var game = CleanGame.Open(source))
+            {
+                string to = Path.Combine(game.Root, meshes), original = Path.Combine(source, meshes);
+                Func<string, string, int> link = (temp, from) =>
+                    from.EndsWith(".ba2") ? 17 : CleanSteamFiles.TryLink(temp, from);
+                Func<Func<int,long,int,bool>,HashSet<string>> run = ask =>
+                    CleanSteamFiles.PrepareFiles(source, game.Root, stage, null, null, catalog, null, ask, link);
+                try { run(null); throw new Exception("unexpected silent copy"); }
+                catch (IOException ex) { Check(ex.Message.Contains("17"), "link error missing"); }
+                try { run((count, size, error) => false); throw new Exception("ignored cancel"); }
+                catch (IOException ex) { Check(ex.Message.Contains("cancelled"), "cancel failed"); }
+                Check(!File.Exists(to), "cancel leaves failed file untouched");
+                int asks = 0;
+                var official = run((count, size, error) => { ++asks; return count == 2 && size == 8 && error == 17; });
+                Check(asks == 1 && File.ReadAllText(to) == "abcd" && !CleanSteamFiles.SameFile(original, to),
+                      "failed links copied with one confirmation");
+                Check(CleanSteamFiles.SameFile(Path.Combine(source, "Fallout4.exe"),Path.Combine(game.Root,"Fallout4.exe")),
+                      "working links retained");
+                Check(!File.Exists(Path.Combine(game.Root,"mod.dll")), "extra mod excluded");
+                run((count,size,error) => { throw new Exception("asked again for unchanged copies"); });
+                File.WriteAllText(original, "new archive");
+                run((count,size,error) => count == 1 && size == 11);
+                Check(File.ReadAllText(to) == "new archive", "Steam changes refreshed");
+                File.WriteAllText(to, "modified");
+                Check(!CleanSteamFiles.MatchesCopy(to, CleanSteamFiles.ReadCopies(game.Root)[meshes]),
+                      "uninstall preserves changed copy");
+                run((count,size,error) => count == 1 && size == 11);
+                Check(File.ReadAllText(to) == "new archive" && File.ReadAllText(original) == "new archive",
+                      "managed changes repaired without editing Steam");
+                game.Audit(official, new HashSet<string>(), new HashSet<string>());
+                Check(Directory.GetFileSystemEntries(stage).Length == 0, "no staged files left");
+            }
+            Console.WriteLine("Mixed hard links, copy approval, reuse, repair and managed audit passed.");
+        }
+
         static void Main()
         {
             CheckProtonPaths();
@@ -65,6 +110,7 @@ namespace FO4Relay
             var processes = (string[])typeof(CleanProfile).GetField("GameProcessNames",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
             for (int i = 0; i < processes.Length; i++) processes[i] = "GlowLauncherTestNoGame";
+            CheckSteamCopies(root);
             using (var game = CleanGame.Open(Path.Combine(root, "Fallout 4")))
             {
                 foreach (var name in new[] { "FO4RelayLoader.log", "FO4RelayLoader-pid1.log",

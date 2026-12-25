@@ -227,6 +227,7 @@ namespace FO4Relay
         {
             if (!rel.Contains("\\"))
                 return Paths.Equals(rel, Marker) || Paths.Equals(rel, LockFile) ||
+                    Paths.Equals(rel, CleanSteamFiles.CopyFileList) || Paths.Equals(rel, CleanSteamFiles.CopyFileList + ".tmp") ||
                     Paths.Equals(rel, ManifestFile) || Paths.Equals(rel, PendingFile) || Paths.Equals(rel, ManifestFile + ".tmp") ||
                     Paths.Equals(rel, PendingFile + ".tmp") || GameOutput.IsMatch(rel);
             if (PortraitCache.IsMatch(rel) || MipCache.IsMatch(rel)) return true;

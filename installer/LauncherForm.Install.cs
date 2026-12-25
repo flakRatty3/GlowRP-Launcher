@@ -214,6 +214,17 @@ namespace FO4Relay
             updateWorker.RunWorkerAsync(request);
         }
 
+        bool ConfirmSteamCopies(int count, long bytes, int error)
+        {
+            return (bool)Invoke(new Func<bool>(() => MessageBox.Show(this,
+                "Proton couldn't link " + count + " Steam file(s) on this drive (error " + error + ").\r\n\r\n" +
+                "Copy those files into Glow RP Managed instead? This needs up to " + CleanSteamFiles.SizeGiB(bytes) +
+                " of extra storage. Unchanged copies are reused on the next launch.\r\n\r\n" +
+                "Your original Fallout 4 files stay in place. No download is needed for these copies.",
+                "Glow RP | Local Steam files", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) == DialogResult.Yes));
+        }
+
         void UpdateWorker_DoWork(object sender, DoWorkEventArgs e)
         {
             var request = (ManagedUpdate)e.Argument;
@@ -247,7 +258,7 @@ namespace FO4Relay
                 var previous = game.PriorPaths();
                 var overrides = CleanGame.OfficialOverrides(content);
                 var official = CleanSteamFiles.Prepare(request.Source, gamePath,
-                    message => updateWorker.ReportProgress(1, message), overrides);
+                    message => updateWorker.ReportProgress(1, message), overrides, ConfirmSteamCopies);
                 if (official.Any(path => content.Contains(path) && !overrides.Contains(path)))
                     throw new IOException("Glow's update list conflicts with a Steam file: " +
                         official.First(path => content.Contains(path) && !overrides.Contains(path)));

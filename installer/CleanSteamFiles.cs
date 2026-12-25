@@ -25,7 +25,7 @@ namespace FO4Relay
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal static HashSet<string> Prepare(string sourceGamePath, string managedGamePath, Action<string> progress,
-            ISet<string> glowOverrides = null)
+            ISet<string> glowOverrides = null, Func<int, long, int, bool> confirmCopies = null)
         {
             string source = ResolveSource(sourceGamePath);
             string managed = CanonicalRoot(managedGamePath);
@@ -38,7 +38,8 @@ namespace FO4Relay
             // Fallout's directory so it can never affect the managed allowlist.
             string stage = managed + ".glow-steam-stage-" + Guid.NewGuid().ToString("N");
             CheckDirectory(stage, true, boundary);
-            try { return PrepareFiles(source, managed, stage, progress, glowOverrides, catalog, boundary); }
+            try { return PrepareFiles(source, managed, stage, progress, glowOverrides, catalog, boundary,
+                IsWine ? confirmCopies : null, TryLink); }
             finally
             {
                 try { Directory.Delete(stage); }
@@ -81,10 +82,15 @@ namespace FO4Relay
             }
         }
 
-        static HashSet<string> PrepareFiles(string source, string managed, string stage, Action<string> progress,
-            ISet<string> glowOverrides, HashSet<string> catalog, string boundary)
+        internal static HashSet<string> PrepareFiles(string source, string managed, string stage, Action<string> progress,
+            ISet<string> glowOverrides, HashSet<string> catalog, string boundary,
+            Func<int, long, int, bool> confirmCopies, Func<string, string, int> link)
         {
             var paths = new HashSet<string>(Names);
+            var copies = new List<string>();
+            var receipts = ReadCopies(managed);
+            int firstError = 0;
+            long bytes = 0;
             foreach (string rel in catalog)
             {
                 // Approved Glow data replacements come from Glow's update manifest.
@@ -105,15 +111,103 @@ namespace FO4Relay
                     if (!CheckFile(from))
                         throw new FileNotFoundException("Steam file is missing: " + from);
                     var sourceId = Identity(from);
-                    if (!CheckFile(to) || !sourceId.Matches(Identity(to)))
-                        LinkFile(from, to, stage);
+                    if (CheckFile(to))
+                    {
+                        var destination = Identity(to);
+                        if (sourceId.Matches(destination)) continue;
+                        if (confirmCopies != null && receipts.TryGetValue(rel, out string stamp)
+                            && stamp == sourceId.Stamp + ":" + destination.Stamp) continue;
+                    }
+                    string temp = Path.Combine(stage, Guid.NewGuid().ToString("N"));
+                    int error = link(temp, from);
+                    if (error == 0) CommitFile(temp, to);
+                    else
+                    {
+                        if (confirmCopies == null || error == 112 || error == 39)
+                            throw new IOException("Hard link failed (error " + error + "). " +
+                                (error == 112 || error == 39 ? "Free disk space and retry." : "Check the Steam drive and write permissions."));
+                        if (firstError == 0) firstError = error;
+                        bytes = checked(bytes + new FileInfo(from).Length);
+                        copies.Add(rel);
+                    }
                 }
                 catch (IOException ex)
                 {
                     throw new IOException(rel + " — " + ex.Message, ex);
                 }
             }
+            if (copies.Count == 0) return paths;
+            if (GetDiskFreeSpaceEx(managed, out ulong available, out _, out _) && (ulong)bytes > available)
+                throw new IOException("Steam copies need " + SizeGiB(bytes) + " free. Free disk space and retry.");
+            if (!confirmCopies(copies.Count, bytes, firstError))
+                throw new IOException("Local copy cancelled. Retry to finish setup.");
+            var buffer = new byte[1024 * 1024];
+            long copied = 0;
+            int previousPercent = -1;
+            foreach (string rel in copies)
+            {
+                string from = Path.Combine(source, rel), to = Path.Combine(managed, rel);
+                CheckDirectory(Path.GetDirectoryName(from), false, boundary);
+                CheckDirectory(Path.GetDirectoryName(to), false, boundary);
+                CheckFile(to);
+                var before = Identity(from);
+                string temp = Path.Combine(stage, Guid.NewGuid().ToString("N"));
+                try
+                {
+                    using (var input = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        int n;
+                        while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            output.Write(buffer, 0, n);
+                            copied += n;
+                            int percent = (int)(100.0 * copied / Math.Max(1, bytes));
+                            if (percent != previousPercent)
+                            {
+                                progress?.Invoke("Local copy " + percent + "%: " + rel);
+                                previousPercent = percent;
+                            }
+                        }
+                        output.Flush(true);
+                        if (output.Length != input.Length || Identity(from).Stamp != before.Stamp)
+                            throw new IOException("Steam file changed during setup. Retry after Steam finishes updating.");
+                    }
+                    CommitFile(temp, to);
+                    receipts[rel] = before.Stamp + ":" + Identity(to).Stamp;
+                    // Keep completed files reusable after a cancelled or interrupted setup.
+                    CleanGame.Write(managed, CopyFileList, string.Join("\n", receipts.Select(x => x.Key + "|" + x.Value)));
+                }
+                catch (IOException ex) { throw new IOException("Copy failed for " + rel + ": " + ex.Message, ex); }
+                finally { DeleteTemp(temp); }
+            }
             return paths;
+        }
+
+        internal const string CopyFileList = ".glow-steam-copies";
+
+        // Receipts are only compared against paths independently obtained from Steam or a directory walk.
+        internal static Dictionary<string, string> ReadCopies(string managed)
+        {
+            var result = new Dictionary<string, string>(Names);
+            string file = Path.Combine(managed, CopyFileList);
+            if (CheckFile(file))
+                foreach (string row in ReadSmallText(file).Split('\n'))
+                {
+                    var fields = row.Split('|');
+                    if (fields.Length == 2) result[fields[0]] = fields[1];
+                }
+            return result;
+        }
+
+        internal static bool MatchesCopy(string path, string receipt)
+        {
+            return receipt.EndsWith(":" + Identity(path).Stamp, StringComparison.Ordinal);
+        }
+
+        internal static string SizeGiB(long bytes)
+        {
+            return (Math.Ceiling(bytes / 1073741824.0 * 10) / 10).ToString("0.0", CultureInfo.InvariantCulture) + " GiB";
         }
 
         static HashSet<string> InstalledFiles(string source)
@@ -397,13 +491,22 @@ namespace FO4Relay
             catch (DirectoryNotFoundException) { return false; }
         }
 
-        static void LinkFile(string from, string to, string stage)
+        internal static int TryLink(string temp, string from)
         {
-            string temp = Path.Combine(stage, "official-file");
-            if (!CreateHardLink(temp, from, IntPtr.Zero))
-                throw new IOException("Could not hard-link from " + from + " to " + to +
-                    ". The managed folder must be on the same NTFS volume. Windows error " +
-                    Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + ".");
+            if (CreateHardLink(temp, from, IntPtr.Zero)) return 0;
+            int error = Marshal.GetLastWin32Error();
+            return error == 0 ? -1 : error;
+        }
+
+        static void DeleteTemp(string temp)
+        {
+            try { File.Delete(temp); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        static void CommitFile(string temp, string to)
+        {
             try
             {
                 // Swap the game entry without writing into its existing link.
@@ -412,12 +515,7 @@ namespace FO4Relay
                     throw new IOException("Could not replace " + to + " (Windows error " +
                         Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + ").");
             }
-            finally
-            {
-                try { File.Delete(temp); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
+            finally { DeleteTemp(temp); }
         }
 
         internal static bool SameFile(string a, string b)
@@ -447,6 +545,9 @@ namespace FO4Relay
             public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
             public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
 
+            public string Stamp => string.Format(CultureInfo.InvariantCulture, "{0:X8}{1:X8}{2:X8}{3:X8}{4:X8}{5:X8}{6:X8}",
+                Volume, IndexHigh, IndexLow, SizeHigh, SizeLow, Written.dwHighDateTime, Written.dwLowDateTime);
+
             public bool Matches(FileIdentity other)
             {
                 return Volume == other.Volume && IndexHigh == other.IndexHigh && IndexLow == other.IndexLow;
@@ -462,6 +563,8 @@ namespace FO4Relay
             FileMode mode, uint flags, IntPtr template);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetDiskFreeSpaceEx(string directory, out ulong available, out ulong total, out ulong free);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         internal static extern bool CreateHardLink(string link, string existing, IntPtr security);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

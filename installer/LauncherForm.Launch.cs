@@ -263,11 +263,22 @@ namespace FO4Relay
                     }
                     profile = ProfileRecovery.Run(() => CleanProfile.Begin(gamePath));
                     SetStatusLine("Settings: " + GameSettings.PrepareForLaunch(gamePath), ACCENT);
-                    profile.ApplyGraphics(GraphicsOptions.Overrides(graphicsMode));
 #if OWNER_TEST
                     GraphicsAssets.Recover(gamePath);
 #endif
-                    graphics = LoadGraphics(gamePath);
+                    var sessionGraphics = graphicsMode;
+                    try { graphics = LoadGraphics(gamePath); }
+                    catch (IOException ex) when (CleanSteamFiles.IsWine &&
+                        ex.GetBaseException() is GraphicsAssets.LinkFailure)
+                    {
+                        if (MessageBox.Show(this, "Proton couldn't link the optional graphics pack on this drive. " +
+                            "Play with Vanilla graphics for this session? Your saved preference will stay the same.",
+                            "Glow RP | Graphics", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                            throw;
+                        sessionGraphics = GraphicsMode.Vanilla;
+                        graphics = GraphicsAssets.Mount(gamePath, sessionGraphics);
+                    }
+                    profile.ApplyGraphics(GraphicsOptions.Overrides(sessionGraphics));
 #if !OWNER_TEST
                     MigrateServerHost(gamePath);
 #endif
