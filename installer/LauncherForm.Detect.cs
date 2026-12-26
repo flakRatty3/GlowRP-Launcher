@@ -591,42 +591,15 @@ namespace FO4Relay
             Directory.CreateDirectory(myGamesDir);
 
             string customIni = Path.Combine(myGamesDir, "Fallout4Custom.ini");
-            string iniContent = File.Exists(customIni)
-                ? File.ReadAllText(customIni) : "";
-
-            if (!iniContent.Contains("bInvalidateOlderFiles"))
-            {
-                string archiveBlock =
-                    "\r\n[Archive]\r\nbInvalidateOlderFiles=1\r\nsResourceDataDirsFinal=\r\n";
-                File.AppendAllText(customIni, archiveBlock, new UTF8Encoding(false));
-                iniContent = File.ReadAllText(customIni);
-            }
-
-            // Engine gamepad handling OFF on every machine. Virtual XInput
-            // devices (Oculus Virtual Gamepad Bus, remote-desktop pads) make
-            // the engine flip to gamepad input mode, which kills mouse-look
-            // ("camera stuck" on hosts with VR software). The mod's own
-            // gamepad menu support polls XInput raw and never needs the
-            // engine path.
-            if (!iniContent.Contains("bGamepadEnable"))
-            {
-                File.AppendAllText(customIni,
-                    "\r\n[General]\r\nbGamepadEnable=0\r\n", new UTF8Encoding(false));
-            }
-
-            // Skip the vanilla boot intro ("Please Stand By" + Fallout 4 intro
-            // music). The engine's default sIntroSequence=GameIntro_V3_B makes it
-            // try to play that bink at startup; we ship a 0-byte stub of it, so
-            // the engine sits on the standby placeholder for the intro's duration
-            // with the vanilla music playing. Setting sIntroSequence empty skips
-            // the intro entirely — boot goes straight to the custom animated main
-            // menu (MainMenuLoop.bk2). [General] keys in Fallout4Custom.ini are
-            // honored on this setup (same as bGamepadEnable above).
-            if (!iniContent.Contains("sIntroSequence"))
-            {
-                File.AppendAllText(customIni,
-                    "\r\n[General]\r\nsIntroSequence=\r\n", new UTF8Encoding(false));
-            }
+            // Parse sections instead of matching text in a comment, duplicate
+            // section or obsolete setting. Keep explicit controller choices.
+            var ini = File.Exists(customIni) ? GameSettings.Ini.Load(customIni) : new GameSettings.Ini();
+            ini.Set("Archive", "bInvalidateOlderFiles", "1");
+            ini.Set("Archive", "sResourceDataDirsFinal", "");
+            ini.Set("General", "sIntroSequence", "");
+            if (!ini.Get("General", true).Keys.Any(k => string.Equals(k.Key, "bGamepadEnable", StringComparison.OrdinalIgnoreCase)))
+                ini.Set("General", "bGamepadEnable", "0");
+            ini.Save(customIni);
         }
 
     }

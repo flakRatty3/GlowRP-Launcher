@@ -267,6 +267,7 @@ namespace FO4Relay
                 var copies = CleanSteamFiles.ReadCopies(root);
                 try { owned.UnionWith(game.PriorPaths()); }
                 catch (InvalidDataException) { /* Incomplete install. Recover by known names and linked file identities. */ }
+                foreach (string rel in owned.ToArray()) owned.Add(rel + DownloadSuffix);
                 var shared = new HashSet<string>(LegacyAssets.Files.Split(new[] {'\r','\n'}, StringSplitOptions.RemoveEmptyEntries)
                     .Select(line => RelativePath(line.Split('|')[0])), Paths);
                 foreach (string rel in Walk(root, root, true))

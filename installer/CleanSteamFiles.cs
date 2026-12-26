@@ -223,24 +223,30 @@ namespace FO4Relay
             if (Scalar(state, "appid") != "377160" || !Names.Equals(Scalar(state, "installdir"), Path.GetFileName(source)))
                 throw new InvalidDataException("The selected folder does not match Steam's Fallout 4 installation record.");
 
-            var cacheDirs = new List<string> { Path.Combine(steamApps.FullName, "depotcache"),
-                Path.Combine(steamApps.Parent.FullName, "depotcache") };
-            if (IsWine)
+            var cacheDirs = new List<string>();
+            // A second library may have a stale manifest while the Steam client
+            // has the current one. Check both layouts, retaining the first error.
+            Action<string> addRoot = raw =>
             {
-                // A second library can keep its depot metadata with the native Steam client.
-                string client = Environment.GetEnvironmentVariable("STEAM_COMPAT_CLIENT_INSTALL_PATH");
-                if (!string.IsNullOrEmpty(client) && client[0] == '/')
-                    cacheDirs.Add(Path.Combine(CanonicalRoot(@"Z:" + client.Replace('/', '\\')), "depotcache"));
-            }
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                if (IsWine && raw[0] == '/') raw = @"Z:" + raw.Replace('/', '\\');
+                if (!Path.IsPathRooted(raw)) return;
+                string path = CanonicalRoot(raw);
+                cacheDirs.Add(Path.Combine(path, "depotcache"));
+                cacheDirs.Add(Path.Combine(path, "steamapps", "depotcache"));
+            };
+            cacheDirs.Add(Path.Combine(steamApps.FullName, "depotcache"));
+            addRoot(steamApps.Parent.FullName);
+            if (IsWine) addRoot(Environment.GetEnvironmentVariable("STEAM_COMPAT_CLIENT_INSTALL_PATH"));
             string launcherPath = Scalar(state, "LauncherPath");
             if (!string.IsNullOrEmpty(launcherPath) && Path.IsPathRooted(launcherPath))
-                cacheDirs.Add(Path.Combine(Path.GetDirectoryName(launcherPath), "depotcache"));
+                addRoot(Path.GetDirectoryName(launcherPath));
             using (var steam = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam"))
-            {
-                string steamPath = steam?.GetValue("SteamPath") as string;
-                if (!string.IsNullOrEmpty(steamPath) && Path.IsPathRooted(steamPath))
-                    cacheDirs.Add(Path.Combine(steamPath, "depotcache"));
-            }
+                addRoot(steam?.GetValue("SteamPath") as string);
+            using (var steam = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam"))
+                addRoot(steam?.GetValue("InstallPath") as string);
+            using (var steam = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Valve\Steam"))
+                addRoot(steam?.GetValue("InstallPath") as string);
             var result = new HashSet<string>(Names);
             foreach (var pair in Object(state, "InstalledDepots"))
             {
@@ -250,20 +256,45 @@ namespace FO4Relay
                 if (info == null || !uint.TryParse(pair.Key, NumberStyles.None, CultureInfo.InvariantCulture, out depot) ||
                     !ulong.TryParse(Scalar(info, "manifest"), NumberStyles.None, CultureInfo.InvariantCulture, out manifest))
                     throw new InvalidDataException("Steam's installed Fallout 4 depot list is invalid.");
-                string fileName = string.Format(CultureInfo.InvariantCulture, "{0}_{1}.manifest", depot, manifest);
-                string location = cacheDirs.Select(dir => Path.Combine(dir, fileName)).FirstOrDefault(File.Exists);
-                if (location == null)
-                    throw new FileNotFoundException("Steam metadata is missing for depot " + depot +
-                        ". Open Steam and verify Fallout 4 to restore its installed depot metadata.");
-                string cache = CanonicalRoot(Path.GetDirectoryName(location));
-                CheckDirectory(cache, false, IsWine && cache.StartsWith(@"Z:\", StringComparison.OrdinalIgnoreCase)
-                    && Names.Equals(Path.GetFileName(cache), "depotcache") ? cache : null);
-                CheckFile(location);
-                result.UnionWith(ReadDepot(location, depot, manifest));
+                result.UnionWith(ResolveDepot(cacheDirs, depot, manifest));
             }
             if (!result.Contains("Fallout4.exe") || !result.Contains(@"Data\Fallout4.esm"))
                 throw new InvalidDataException("Steam's Fallout 4 file list is incomplete.");
             return result;
+        }
+
+        internal static string[] ResolveDepot(IEnumerable<string> caches, uint depot, ulong manifest)
+        {
+            string fileName = string.Format(CultureInfo.InvariantCulture, "{0}_{1}.manifest", depot, manifest);
+            Exception first = null;
+            foreach (string dir in caches.Distinct(Names))
+            {
+                string location = Path.Combine(dir, fileName);
+                if (!File.Exists(location)) continue;
+                try
+                {
+                    CheckDirectory(dir, false, IsWine && dir.StartsWith(@"Z:\", StringComparison.OrdinalIgnoreCase)
+                        && Names.Equals(Path.GetFileName(dir), "depotcache") ? dir : null);
+                    if (!CheckFile(location)) continue;
+                    // Read the entire manifest before publishing any of its names.
+                    // No partial list survives a parse error or bleeds into a retry.
+                    string[] files = ReadDepot(location, depot, manifest).ToArray();
+                    if (files.Length == 0 && SteamFileLists.TryGet(fileName, out _)) throw BadDepot(fileName);
+                    return files;
+                }
+                catch (Exception ex) when (ex is IOException || ex is InvalidDataException ||
+                    ex is UnauthorizedAccessException || ex is DecoderFallbackException)
+                {
+                    if (first == null) first = ex;
+                }
+            }
+            // Only the exact installed version qualifies. PrepareFiles still
+            // checks each path and its file identity against the Steam source.
+            if (SteamFileLists.TryGet(fileName, out string[] known))
+                return known.Select(NormalizePath).ToArray();
+            string reason = first == null ? "missing" : "unreadable (" + first.Message + ")";
+            throw new IOException("Steam " + fileName + " is " + reason +
+                ". Finish Steam downloads, restart Steam and retry. If it persists, send this file name to support.", first);
         }
 
         static string Scalar(Dictionary<string, object> tree, string key)
@@ -364,7 +395,9 @@ namespace FO4Relay
                 if ((flags & (DirectoryFlag | InstallScriptFlag)) != 0) continue;
                 var name = items.FirstOrDefault(f => f.Number == 1 && f.Wire == 2);
                 string rel = NormalizePath(Utf8.GetString(bytes, name.Start, name.End - name.Start));
-                if ((flags & SymlinkFlag) != 0 || items.Any(f => f.Number == 7))
+                // Some serializers explicitly emit the empty proto string.
+                // A nonempty target or a symlink flag is still forbidden.
+                if ((flags & SymlinkFlag) != 0 || items.Any(f => f.Number == 7 && (f.Wire != 2 || f.Start != f.End)))
                     throw new InvalidDataException("Unexpected Steam depot file metadata: " + rel);
                 yield return rel;
             }

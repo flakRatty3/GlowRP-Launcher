@@ -42,6 +42,10 @@ namespace FO4Relay
                         throw new IOException("Unexpected link in graphics pack " + path);
                     if ((attr & FileAttributes.Directory) != 0) { todo.Push(path); continue; }
                     var relative = path.Substring(folder.Length + 1);
+                    // Recovery runs before the update manifest is loaded. Let the managed
+                    // audit validate interrupted downloads. Never mount a partial file.
+                    if (!build && relative.EndsWith(CleanGame.DownloadSuffix, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     bool texture = relative.StartsWith(@"Textures\", StringComparison.OrdinalIgnoreCase)
                         && relative.EndsWith(".dds", StringComparison.OrdinalIgnoreCase);
                     if (!texture && !relative.Equals(@"Meshes\Sky\Stars.nif", StringComparison.OrdinalIgnoreCase))

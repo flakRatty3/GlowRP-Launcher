@@ -15,6 +15,7 @@ namespace FO4Relay
         const string LockFile = ".glow-install.lock";
         const string ManifestFile = ".glow-content-manifest";
         const string PendingFile = ".glow-content-pending";
+        internal const string DownloadSuffix = ".fo4dl";
         const string MarkerText = "Glow RP managed game v1";
         static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
@@ -23,6 +24,9 @@ namespace FO4Relay
         // LogInit falls back to a per-process log when the normal loader log is busy.
         static readonly Regex GameOutput = new Regex(@"^(ScreenShot\d+\.png|FO4RelayLoader(?:-pid[0-9]{1,10})?\.log|Fallout4\.exeDataF4SEPluginsFO4RPChar-gunparts\.ini)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex PluginOutput = new Regex(@"^(FO4(Relay|RPChar)(-[a-z0-9_-]+|_[a-z0-9_-]+)?\.(ini|txt|log|json|dmp)|FO4(Relay|RPChar)\.dll\.in-use-[a-z0-9-]+\.old)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // A settings write interrupted during a crash or a .bad backup produced by
+        // the client must not lock a player out of the next update.
+        static readonly Regex PreferenceJournal = new Regex(@"^FO4RPChar-(?:settings\.ini\.(?:tmp|bad)|keybinds\.ini\.bad|(?:keybinds|notify)\.ini\.[0-9]{1,10}\.tmp)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex GameCapture = new Regex(@"^FO4Relay-(gaitcycles\.bin(\.tmp\d+)?|bonecap-pid\d+\.bin)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex BuildPicture = new Regex(@"^Data\\Textures\\Interface\\RPBuild\\(_pack\.txt|[0-9a-f]{8}_d\.dds(\.\d+\.tmp)?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         // TitleOverlay::FaceMount writes <portrait key>_d.DDS.tmp before renaming it.
@@ -34,6 +38,15 @@ namespace FO4Relay
         static readonly HashSet<string> VanillaVideoOverrides = new HashSet<string>(Paths) {
             @"Data\Video\GameIntro_V3_B.bk2", @"Data\Video\MainMenuLoop.bk2"
         };
+        // Steam can use an unsuffixed English movie and a suffixed version in another depot.
+        // Only pair known stock media with the same title in the current install.
+        const string LanguageSuffix = @"(?:_(?:en|pl|de|es|fr|it|ru|ja|jp|ptbr|zh|zhhans|zhhant|zhcn|zhtw))?";
+        static readonly Regex LocalizedMedia = new Regex(
+            @"^(?:(?<title>Data\\Video\\(?:Endgame_(?:FEMALE|MALE)_[AB]|GameIntro_V3_B|MainMenuLoop|Intro|" +
+            @"AGILITY|CHARISMA|ENDURANCE|INTELLIGENCE|LUCK|PERCEPTION|STRENGTH))" + LanguageSuffix + @"\.bk2|" +
+            @"(?<title>Data\\(?:Fallout4|DLCCoast|DLCNukaWorld|DLCRobot|DLCworkshop0[1-3]) - Voices)" +
+            LanguageSuffix + @"\.ba2)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         readonly FileStream lease;
         public readonly string Root;
 
@@ -123,8 +136,28 @@ namespace FO4Relay
             return rows.ToArray();
         }
 
+        // Only require these on the incoming build. A previous manifest may
+        // legitimately predate a menu, and must still be readable for cleanup.
+        internal static void RequireEntryMenus(string[] rows)
+        {
+            var files = new HashSet<string>(Paths);
+            foreach (var row in rows)
+            {
+                string[] parts = row.Split('|');
+                if (parts.Length == 3 && parts[2] != "0") files.Add(RelativePath(parts[0]));
+            }
+            foreach (string name in new[] { "MainMenu", "RPCharTitle", "RPCharStartPicker",
+                "RPCharCreator", "RPCharNamePrompt", "RPCharSMChargen", "RPCharChargenHint" })
+            {
+                if (!files.Contains(@"Data\Interface\" + name + ".swf"))
+                    throw new InvalidDataException("Incomplete Glow update list. Missing " + name +
+                        ".swf. Reconnect and retry before entering character creation.");
+            }
+        }
+
         static bool IsGlowPath(string path)
         {
+            if (path.EndsWith(DownloadSuffix, StringComparison.OrdinalIgnoreCase)) return false;
             if (Paths.Equals(path, "FO4RelayLoader.exe") || Paths.Equals(path, "steam_appid.txt") || GlowPlugins.Contains(path)) return true;
             if (!path.Contains("\\")) return AddressLibrary.IsMatch(path);
             if (!path.StartsWith(@"Data\", StringComparison.OrdinalIgnoreCase)) return false;
@@ -187,14 +220,59 @@ namespace FO4Relay
                 if (active.Contains(path)) continue;
                 string old = Path.Combine(Root, path);
                 if (!official.Contains(path) && File.Exists(old)) File.Delete(old);
-                if (File.Exists(old + ".fo4dl")) File.Delete(old + ".fo4dl");
+                if (File.Exists(old + DownloadSuffix)) File.Delete(old + DownloadSuffix);
             }
         }
 
-        public void Audit(HashSet<string> official, HashSet<string> content, HashSet<string> previous)
+        // Optional Creations can be uninstalled or superseded after a Steam update.
+        // Only these direct Data children are eligible for backup. Never load an
+        // unlisted archive/plugin, recurse through a link or alter the Steam source.
+        static readonly Regex CreationFile = new Regex(
+            @"^Data\\cc[a-z0-9]{2,6}fo4[0-9]{3,5}-[a-z0-9][a-z0-9 _().'-]{0,112}" +
+            @"(?: - (?:main|textures|voices(?:_[a-z]{2,8})?)\.ba2|\.es[plm])\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        static string MediaKey(string path)
+        {
+            var m = LocalizedMedia.Match(path);
+            return m.Success ? m.Groups["title"].Value : null;
+        }
+
+        void BackUpObsoleteFiles(List<string> files, string folder)
+        {
+            // Keep the old entries on the same volume, outside both game folders.
+            // Never edit their contents or attributes. They may still be Steam hard links.
+            string parent = Path.GetDirectoryName(Root);
+            string backup = Path.Combine(parent, folder,
+                DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N"));
+            foreach (string rel in files)
+            {
+                string from = Path.Combine(Root, rel), to = Path.Combine(backup, rel);
+                try
+                {
+                    CheckPath(Root, from);
+                    CheckPath(parent, to);
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    CheckPath(parent, to);
+                    File.Move(from, to);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    throw new IOException("Close Fallout 4 and finish the Steam update, then retry. " +
+                        "Could not back up " + rel + ": " + ex.Message, ex);
+                }
+            }
+        }
+
+        public void Audit(HashSet<string> official, HashSet<string> content, HashSet<string> previous,
+            bool recoverStaleFiles = false)
         {
             var todo = new Stack<string>();
             todo.Push(Root);
+            var oldMedia = new List<string>();
+            var oldCreations = new List<string>();
+            var partials = new List<string>();
+            HashSet<string> currentMedia = null;
             bool buildPictureCache = content.Contains(@"Data\Textures\Interface\RPBuild.rpk");
             while (todo.Count != 0)
             {
@@ -206,13 +284,35 @@ namespace FO4Relay
                     if ((attr & FileAttributes.Directory) != 0) { todo.Push(file); continue; }
                     if (official.Contains(rel) || content.Contains(rel) || previous.Contains(rel) || IsRuntimeOutput(rel) ||
                         (buildPictureCache && BuildPicture.IsMatch(rel))) continue;
-                    if (rel.EndsWith(".fo4dl", StringComparison.OrdinalIgnoreCase))
+                    if (recoverStaleFiles && rel.EndsWith(DownloadSuffix, StringComparison.OrdinalIgnoreCase))
                     {
-                        string target = rel.Substring(0, rel.Length - 6);
-                        if (content.Contains(target) || previous.Contains(target)) continue;
+                        string target = rel.Substring(0, rel.Length - DownloadSuffix.Length);
+                        if (content.Contains(target) || previous.Contains(target)) { partials.Add(file); continue; }
+                    }
+                    if (recoverStaleFiles && CreationFile.IsMatch(rel))
+                    {
+                        oldCreations.Add(rel);
+                        continue;
+                    }
+                    string key = recoverStaleFiles ? MediaKey(rel) : null;
+                    if (key != null)
+                    {
+                        if (currentMedia == null)
+                            currentMedia = new HashSet<string>(official.Concat(OfficialOverrides(content))
+                                .Select(MediaKey).Where(k => k != null), Paths);
+                        if (currentMedia.Contains(key)) { oldMedia.Add(rel); continue; }
                     }
                     throw new IOException("Unexpected file in the Glow folder. Move it out to continue: " + rel);
                 }
+            }
+            // Finish checking the whole tree before moving anything. The final audit stays strict.
+            if (oldMedia.Count > 0) BackUpObsoleteFiles(oldMedia, "Glow RP Language Backups");
+            if (oldCreations.Count > 0) BackUpObsoleteFiles(oldCreations, "Glow RP Creation Backups");
+            // The install lease excludes running downloads. Only the final file is hashed for repair.
+            foreach (string file in partials)
+            {
+                CheckPath(Root, file);
+                File.Delete(file);
             }
         }
 
@@ -234,22 +334,51 @@ namespace FO4Relay
             const string plugins = @"Data\F4SE\Plugins\";
             if (!rel.StartsWith(plugins, StringComparison.OrdinalIgnoreCase)) return false;
             string name = rel.Substring(plugins.Length);
-            return PluginOutput.IsMatch(name) || GameCapture.IsMatch(name) || Paths.Equals(name, "FO4RPChar.ini.tmp") || Paths.Equals(name, "FO4Relay.ini.tmp");
+            return PluginOutput.IsMatch(name) || GameCapture.IsMatch(name) || PreferenceJournal.IsMatch(name) ||
+                Paths.Equals(name, "FO4RPChar.ini.tmp") || Paths.Equals(name, "FO4Relay.ini.tmp");
         }
 
         public void InitializeIni(string host, int updatePort)
         {
-            string plugins = Path.Combine(Root, @"Data\F4SE\Plugins");
+            InitializePluginIni(Root, host, updatePort);
+        }
+
+        // Both owner builds and the public updater seed missing configurations only.
+        // In particular, do not round-trip a player's key bindings, voice, or menu
+        // preferences through the INI parser when the safety key is already present.
+        internal static void InitializePluginIni(string game, string host, int updatePort)
+        {
+            string plugins = Path.Combine(game, @"Data\F4SE\Plugins");
             Directory.CreateDirectory(plugins);
             string relay = Path.Combine(plugins, "FO4Relay.ini");
             string character = Path.Combine(plugins, "FO4RPChar.ini");
             if (!File.Exists(relay)) Write(plugins, "FO4Relay.ini", "[Relay]\r\nServerHost=" + host + "\r\nAutoOpenDiamondCity=true\r\n");
             if (!File.Exists(character)) Write(plugins, "FO4RPChar.ini", "[Server]\r\nServerHost=" + host + "\r\nServerPort=" + updatePort + "\r\n\r\n[Auth]\r\nDevMode=true\r\n\r\n[RPChar]\r\nCleanOldSaves=0\r\n");
             // The in-game save cleaner otherwise reads Bethesda's default save directory.
+            CheckPath(plugins, character);
+            if (CleanOldSavesDisabled(File.ReadAllLines(character))) return;
             var ini = GameSettings.Ini.Load(character);
             ini.Set("RPChar", "CleanOldSaves", "0");
+            CheckPath(plugins, character + ".tmp");
             File.Delete(character + ".tmp");
             ini.Save(character);
+        }
+
+        static bool CleanOldSavesDisabled(string[] lines)
+        {
+            bool section = false, found = false;
+            foreach (string raw in lines)
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("[", StringComparison.Ordinal))
+                    section = Paths.Equals(line, "[RPChar]");
+                if (!section) continue;
+                int eq = line.IndexOf('=');
+                if (eq < 1 || !Paths.Equals(line.Substring(0, eq).Trim(), "CleanOldSaves")) continue;
+                if (line.Substring(eq + 1).Trim() != "0") return false;
+                found = true;
+            }
+            return found;
         }
 
         public static void CheckPath(string root, string path)

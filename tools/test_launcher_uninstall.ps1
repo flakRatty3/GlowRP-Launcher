@@ -32,6 +32,11 @@ namespace FO4Relay {
     }
     static int Main(string[] args) {
         if (!LocalTest.Start("17788",args[0])) return 1;
+        // This executable only uses a temp Steam tree and a redirected LocalTest profile.
+        // As in test_launcher_resume.py, keep a real Fallout session out of the fixture.
+        var names=(string[])typeof(CleanProfile).GetField("GameProcessNames",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+        for (int i=0; i<names.Length; ++i) names[i]="GlowUninstallTestNoGame";
         var game=Path.Combine(args[0],"Fallout 4");
         var managed=CleanGame.InstallPath(game);
         var data=game+@"\Data\";

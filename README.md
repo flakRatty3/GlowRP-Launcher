@@ -32,6 +32,10 @@ The uninstaller removes the managed install's links and Glow content. It moves r
 
 ## Launcher troubleshooting
 
+- **Ultrawide displays**. Set the monitor you play on as the primary display before launching. The launcher checks the size of that one display when starting the game.
+- **Steam file metadata**. For supported Steam builds the launcher can use a built-in list if a local depot manifest is missing. If detection fails, send staff the manifest name shown in the launcher.
+- **Old Creation Club files**. Recognized extras in the managed install move to a dated backup beside Glow RP Managed. Leave your Steam files in place.
+
 - **Numbered loader logs**. Version 1.5.3.3 recognizes Glow's own files such as `FO4RelayLoader-pid12345.log` in the root of `Glow RP Managed`. Leave them in place. If a different file blocks launch, send staff the exact filename before moving anything.
 - **OneDrive**. If Windows cannot open your synced Fallout 4 settings, the launcher can open OneDrive for you. Sign in, resume syncing, and right-click `Documents\My Games\Fallout4` in File Explorer. Choose **Always keep on this device**. Wait for the green checkmark and select **Retry**.
 
@@ -39,7 +43,7 @@ The uninstaller removes the managed install's links and Glow content. It moves r
 
 The launcher finds your Steam installation, prepares a managed game folder and temporarily switches the Fallout 4 profile. It checks for updates, fetches game files from Glow infrastructure, starts the Glow loader, and restores the profile when the session ends. It also sends recent client, loader and crash logs to Glow for troubleshooting. Log uploads can continue after the window closes.
 
-GitHub hosts the initial launcher download. Version 1.5.3.5 still contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
+GitHub hosts the initial launcher download. Version 1.5.3.11 contacts Glow for updates and diagnostics. Some requests, including the launcher update manifest and log uploads, use HTTP. The self-updater checks the file against the hash in that manifest. Review the code in `installer/LauncherForm.Detect.cs` and `installer/LauncherForm.Install.cs` before running.
 
 ## Build from source
 

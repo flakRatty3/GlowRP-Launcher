@@ -80,21 +80,8 @@ namespace FO4Relay
                     (pct, name) => installWorker.ReportProgress(pct, name), installed, errors);
                 MeterEnd();
 
-                installWorker.ReportProgress(93, "Writing FO4Relay.ini");
-                string pluginsDir = Path.Combine(gamePath, @"Data\F4SE\Plugins");
-                Directory.CreateDirectory(pluginsDir);
-
-                File.WriteAllText(
-                    Path.Combine(pluginsDir, "FO4Relay.ini"),
-                    "[Relay]\r\nServerHost=" + SERVER_HOST + "\r\nAutoOpenDiamondCity=true\r\n",
-                    Encoding.ASCII);
-
-                installWorker.ReportProgress(94, "Writing FO4RPChar.ini");
-                File.WriteAllText(
-                    Path.Combine(pluginsDir, "FO4RPChar.ini"),
-                    "[Server]\r\nServerHost=" + SERVER_HOST +
-                    "\r\nServerPort=7780\r\n\r\n[Auth]\r\nDevMode=true\r\n",
-                    Encoding.ASCII);
+                installWorker.ReportProgress(94, "Checking game settings");
+                CleanGame.InitializePluginIni(gamePath, SERVER_HOST, UPDATE_PORT);
 
                 ActivateRequiredPlugins(installWorker, 96);
                 EnsureArchiveInvalidation(installWorker, 98);
@@ -253,6 +240,7 @@ namespace FO4Relay
                     if (cached == null) throw new IOException("Connect to the update server once to set up the clean Glow installation.");
                     lines = CleanGame.ParseManifest(cached);
                 }
+                CleanGame.RequireEntryMenus(lines);
                 string gamePath = game.Root;
                 var content = new HashSet<string>(lines.Select(CleanGame.RowPath), StringComparer.OrdinalIgnoreCase);
                 var previous = game.PriorPaths();
@@ -262,7 +250,7 @@ namespace FO4Relay
                 if (official.Any(path => content.Contains(path) && !overrides.Contains(path)))
                     throw new IOException("Glow's update list conflicts with a Steam file: " +
                         official.First(path => content.Contains(path) && !overrides.Contains(path)));
-                game.Audit(official, content, previous);
+                game.Audit(official, content, previous, recoverStaleFiles: true);
                 game.StartUpdate(lines);
                 var toDownload = new List<string[]>();
                 SyncClear();

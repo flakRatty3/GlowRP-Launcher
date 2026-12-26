@@ -195,7 +195,7 @@ namespace FO4Relay
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(d.Local));
-                    string tmp = d.Local + ".fo4dl";
+                    string tmp = d.Local + CleanGame.DownloadSuffix;
                     File.Delete(tmp);
                     File.Copy(src.Local, tmp);
                     ReplaceDownloadedFile(tmp, d.Local);
@@ -294,7 +294,7 @@ namespace FO4Relay
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(it.Local));
-                string tmp = it.Local + ".fo4dl";
+                string tmp = it.Local + CleanGame.DownloadSuffix;
                 File.Delete(tmp);
                 Action<int> meter = n =>
                 {

@@ -186,13 +186,7 @@ namespace FO4Relay
         // Keep it local to this launch.
         internal static void UseNativeGamePixels(ProcessStartInfo start)
         {
-            const string key = "__COMPAT_LAYER";
-            var layers = (start.EnvironmentVariables[key] ?? "").Split(
-                new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            var keep = layers.Where(x => !x.Equals("DPIUNAWARE", StringComparison.OrdinalIgnoreCase) &&
-                                         !x.Equals("GDIDPISCALING", StringComparison.OrdinalIgnoreCase) &&
-                                         !x.Equals("HIGHDPIAWARE", StringComparison.OrdinalIgnoreCase));
-            start.EnvironmentVariables[key] = string.Join(" ", keep.Concat(new[] { "HIGHDPIAWARE" }));
+            GameSettings.UseNativeGamePixels(start);
         }
 
 #if OWNER_TEST

@@ -38,6 +38,7 @@ namespace FO4Relay
         GameSettings.Ini stockPreferences;
         FileStream lease;
         bool keepPreferences;
+        bool importManualPreferences;
         string initialGamepad;
 
         CleanProfile(string root, FileStream lease)
@@ -113,7 +114,7 @@ namespace FO4Relay
             }
         }
 
-        public static CleanProfile Begin(string managedGamePath)
+        public static CleanProfile Begin(string managedGamePath, bool importManualPreferences = false)
         {
             RequireGameClosed();
             string root = ProfileRoot();
@@ -124,6 +125,7 @@ namespace FO4Relay
                 var profile = new CleanProfile(root, lease);
                 RequireGameClosed();
                 if (Directory.Exists(profile.journal)) profile.Restore(true);
+                profile.importManualPreferences = importManualPreferences;
                 profile.Install(managedGamePath);
                 return profile;
             }
@@ -302,25 +304,47 @@ namespace FO4Relay
             }
         }
 
-        // Carry over known, numeric game preferences. Archive paths, plugin
-        // settings and values outside the stock template never cross sessions.
+        // A few settings are written by Fallout itself after the first launch,
+        // even when the shipping template doesn't list them. Only these known
+        // controls may join the stock key list. No archive or plugin paths.
+        static readonly HashSet<string> AdditionalPreferences = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Display.iTexMipMapSkip", "Display.bEnableRainOcclusion", "Display.sAntiAliasing",
+            "Display.iMaxAnisotropy", "Interface.uHUDActiveEffectWidget",
+            "Display.fDefaultWorldFOV", "Display.fDefault1stPersonFOV",
+            "Controls.fGamepadHeadingSensitivity", "Controls.fMouseHeadingSensitivity",
+            "Controls.bGamePadRumble", "Controls.bInvertYValues",
+            "GamePlay.bShowQuestMarkers", "GamePlay.bShowFloatingQuestMarkers",
+            "Interface.bDialogueSubtitles", "Interface.bGeneralSubtitles",
+            "Interface.bShowCompass", "Interface.bCrosshairEnabled", "Interface.fHUDOpacity",
+            "AudioMenu.fAudioMasterVolume"
+        };
+
         GameSettings.Ini FilterPreferences(GameSettings.Ini source)
         {
             var clean = new GameSettings.Ini();
-            foreach (var section in stockPreferences.Sections)
+            foreach (var section in source.Sections)
             {
                 if (!PreferenceSections.Contains(section.Name)) continue;
-                var current = source.Get(section.Name, false);
-                if (current == null) continue;
-                foreach (var stock in section.Keys)
+                var stock = stockPreferences.Get(section.Name, false);
+                foreach (var entry in section.Keys)
                 {
-                    string value = current.Keys.FirstOrDefault(k =>
-                        string.Equals(k.Key, stock.Key, StringComparison.OrdinalIgnoreCase)).Value;
+                    string name = section.Name + "." + entry.Key;
+                    if (!AdditionalPreferences.Contains(name) && (stock == null || !stock.Keys.Any(k =>
+                        string.Equals(k.Key, entry.Key, StringComparison.OrdinalIgnoreCase)))) continue;
+                    string value = entry.Value;
+                    if (value == null || value.Length > 32) continue;
+                    if (string.Equals(name, "Display.sAntiAliasing", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string mode = value.Trim().ToUpperInvariant();
+                        if (mode == "" || mode == "TAA" || mode == "FXAA" || mode == "OFF")
+                            clean.Set(section.Name, entry.Key, mode);
+                        continue;
+                    }
                     double number;
-                    if (value != null && value.Length <= 32 &&
-                        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
+                    if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out number) &&
                         !double.IsNaN(number) && !double.IsInfinity(number))
-                        clean.Set(section.Name, stock.Key, value);
+                        clean.Set(section.Name, entry.Key, value);
                 }
             }
             return clean;
@@ -350,6 +374,13 @@ namespace FO4Relay
         {
             var prefs = GameSettings.Ini.Load(template);
             stockPreferences = prefs;
+            // The previous Nexus setup wrote its preferences directly to Fallout4Prefs.ini.
+            // Import safe presentation and control keys as defaults. Existing Glow values
+            // always win. Never import an archive, load order, save path or plugin list.
+            if (importManualPreferences)
+                foreach (var section in FilterPreferences(ReadOptionalPreferences(targets[1])).Sections)
+                    foreach (var key in section.Keys)
+                        prefs.Set(section.Name, key.Key, key.Value);
             var stored = ReadOptionalPreferences(StoredPreferences);
             foreach (var section in FilterPreferences(stored).Sections)
                 foreach (var key in section.Keys)
@@ -411,7 +442,12 @@ namespace FO4Relay
                 foreach (var section in graphicsBase.Sections)
                     foreach (var original in section.Keys)
                         current.Set(section.Name, original.Key, original.Value);
-                var clean = FilterPreferences(current);
+                // A truncated prefs file or a changed stock template must not
+                // silently discard the rest of the player's saved choices.
+                var clean = FilterPreferences(ReadOptionalPreferences(StoredPreferences));
+                foreach (var section in FilterPreferences(current).Sections)
+                    foreach (var item in section.Keys)
+                        clean.Set(section.Name, item.Key, item.Value);
                 clean.Set("General", GamepadSetting, ReadGamepad(current.Get("General", false)) ?? initialGamepad);
                 clean.Get("General", true).Other.Add(ManagedGamepadVersion);
                 var lines = clean.Sections.SelectMany(s => new[] { "[" + s.Name + "]" }

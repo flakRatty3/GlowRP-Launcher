@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
@@ -55,7 +56,7 @@ namespace FO4Relay
         }
 
         // Everything LaunchGame needs; returns a one-line summary for the log/status.
-        public static string PrepareForLaunch(string gamePath)
+        public static string PrepareForLaunch(string gamePath, bool recommendPreset = true)
         {
             string dir = MyGamesDir;
             Directory.CreateDirectory(dir);
@@ -72,7 +73,7 @@ namespace FO4Relay
                 prefs = File.Exists(template) ? Ini.Load(template) : new Ini();
             }
 
-            string applied = ApplyRecommendedOnce(prefs, gamePath);
+            string applied = recommendPreset ? ApplyRecommendedOnce(prefs, gamePath) : null;
             int w, h;
             EnforceFullscreenBorderless(prefs, out w, out h);
             prefs.Save(prefsPath);
@@ -85,8 +86,10 @@ namespace FO4Relay
             // No vanilla boot intro, on every launch (2026-11-22): an empty
             // sIntroSequence makes the engine skip the "Please Stand By" /
             // logo intro and its music and open straight on our title screen.
-            // EnsureArchiveInvalidation only ADDS the key when the file has no
-            // such text at all; this also repairs a file where it holds a value.
+            // Missing loose-file settings can leave the player at the
+            // mirror with no working UI. Repair both keys in the active section.
+            custom.Set("Archive", "bInvalidateOlderFiles", "1");
+            custom.Set("Archive", "sResourceDataDirsFinal", "");
             custom.Set("General", "sIntroSequence", "");
             // No vanilla title theme (2026-11-22, agent survival-audio): the engine
             // starts MUS_MainTheme from the main-menu update while this is 1, before
@@ -233,23 +236,102 @@ namespace FO4Relay
             [PreserveSig] int GetDesc(out DXGI_ADAPTER_DESC desc);
         }
 
-        // The primary monitor's real pixel size, even when Windows scaling is on
-        // and this process isn't DPI-aware (Screen.Bounds would be scaled down).
-        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
-        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-        [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr hdc, int index);
-        const int DESKTOPVERTRES = 117, DESKTOPHORZRES = 118;
+        // Fallout opens maximized at (0, 0), on the primary monitor. The desktop
+        // DC can span all outputs under Wine (e.g. 6000x1440 for 3440 + 2560).
+        // Use the same named display mode as DisplayFix.cpp. No display changes.
+        [StructLayout(LayoutKind.Sequential)]
+        struct Point { public int x, y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Bounds { public int left, top, right, bottom; }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct MonitorInfo
+        {
+            public int size;
+            public Bounds screen, work;
+            public uint flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string device;
+        }
+
+        // DEVMODEW display variant. The driver-private area is not requested.
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DisplayMode
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string device;
+            public ushort specVersion, driverVersion, size, driverExtra;
+            public uint fields;
+            public int x, y;
+            public uint orientation, fixedOutput;
+            public short color, duplex, yResolution, ttOption, collate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string form;
+            public ushort logPixels;
+            public uint bitsPerPixel;
+            public int width, height;
+            public uint flags, frequency, icmMethod, icmIntent, mediaType, ditherType;
+            public uint reserved1, reserved2, panningWidth, panningHeight;
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point pt, uint flags);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool EnumDisplaySettingsW(string device, int modeNum, ref DisplayMode mode);
+        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+
+        static bool ValidPixels(int width, int height)
+        {
+            return width >= 640 && height >= 480 && width <= 16384 && height <= 16384;
+        }
+
+        internal static void ChooseDisplayPixels(int boundsW, int boundsH, int modeW, int modeH, out int w, out int h)
+        {
+            // A DPI-virtualized monitor rectangle and its physical mode scale
+            // proportionally. Reject a driver reporting a whole desktop on just
+            // one axis. Do not clamp real 21:9, 32:9, or portrait displays.
+            bool boundsOk = ValidPixels(boundsW, boundsH);
+            bool modeOk = ValidPixels(modeW, modeH);
+            long a = (long)modeW * boundsH, b = (long)modeH * boundsW;
+            if (modeOk && (!boundsOk || Math.Abs(a - b) * 100 <= Math.Max(a, b)))
+            {
+                w = modeW;
+                h = modeH;
+            }
+            else
+            {
+                w = boundsOk ? boundsW : 0;
+                h = boundsOk ? boundsH : 0;
+            }
+        }
 
         public static void ScreenPixels(out int w, out int h)
         {
-            w = h = 0;
-            IntPtr dc = GetDC(IntPtr.Zero);
-            try
+            var monitor = MonitorFromPoint(new Point(), 1); // MONITOR_DEFAULTTOPRIMARY
+            var info = new MonitorInfo { size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            string device = null;
+            int boundsW = GetSystemMetrics(0), boundsH = GetSystemMetrics(1);
+            if (monitor != IntPtr.Zero && GetMonitorInfoW(monitor, ref info))
             {
-                w = GetDeviceCaps(dc, DESKTOPHORZRES);
-                h = GetDeviceCaps(dc, DESKTOPVERTRES);
+                int width = info.screen.right - info.screen.left;
+                int height = info.screen.bottom - info.screen.top;
+                if (ValidPixels(width, height)) { boundsW = width; boundsH = height; }
+                if (!string.IsNullOrEmpty(info.device)) device = info.device;
             }
-            finally { ReleaseDC(IntPtr.Zero, dc); }
+            var mode = new DisplayMode { size = (ushort)Marshal.SizeOf(typeof(DisplayMode)) };
+            if (!EnumDisplaySettingsW(device, -1, ref mode)) mode = new DisplayMode();
+            ChooseDisplayPixels(boundsW, boundsH, mode.width, mode.height, out w, out h);
+        }
+
+        // Keep this local to the child process and preserve unrelated compatibility flags.
+        internal static void UseNativeGamePixels(System.Diagnostics.ProcessStartInfo start)
+        {
+            const string key = "__COMPAT_LAYER";
+            var layers = (start.EnvironmentVariables[key] ?? "").Split(
+                new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            var keep = layers.Where(x => !x.Equals("DPIUNAWARE", StringComparison.OrdinalIgnoreCase) &&
+                                         !x.Equals("GDIDPISCALING", StringComparison.OrdinalIgnoreCase) &&
+                                         !x.Equals("HIGHDPIAWARE", StringComparison.OrdinalIgnoreCase));
+            start.EnvironmentVariables[key] = string.Join(" ", keep.Concat(new[] { "HIGHDPIAWARE" }));
         }
 
         // ---- a small, order-keeping INI model -------------------------------
