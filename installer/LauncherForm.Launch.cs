@@ -256,7 +256,8 @@ namespace FO4Relay
                         return;
                     }
                     profile = ProfileRecovery.Run(() => CleanProfile.Begin(gamePath));
-                    SetStatusLine("Settings: " + GameSettings.PrepareForLaunch(gamePath), ACCENT);
+                    SetStatusLine("Settings: " + GameSettings.PrepareForLaunch(gamePath,
+                        applySessionOverrides: profile.ApplyGraphics), ACCENT);
 #if OWNER_TEST
                     GraphicsAssets.Recover(gamePath);
 #endif

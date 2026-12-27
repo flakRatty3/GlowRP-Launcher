@@ -32,6 +32,7 @@ The uninstaller removes the managed install's links and Glow content. It moves r
 
 ## Launcher troubleshooting
 
+- **High refresh rates**. Above 240 Hz, the launcher uses Glow's frame limiter for the session when enabled. If the first loading screen still freezes, close the game, select 60 Hz in Windows Advanced display settings and reopen Glow. Keep your native resolution.
 - **Ultrawide displays**. Set the monitor you play on as the primary display before launching. The launcher checks the size of that one display when starting the game.
 - **Steam file metadata**. For supported Steam builds the launcher can use a built-in list if a local depot manifest is missing. If detection fails, send staff the manifest name shown in the launcher.
 - **Old Creation Club files**. Recognized extras in the managed install move to a dated backup beside Glow RP Managed. Leave your Steam files in place.

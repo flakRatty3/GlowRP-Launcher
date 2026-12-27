@@ -56,7 +56,8 @@ namespace FO4Relay
         }
 
         // Everything LaunchGame needs; returns a one-line summary for the log/status.
-        public static string PrepareForLaunch(string gamePath, bool recommendPreset = true)
+        public static string PrepareForLaunch(string gamePath, bool recommendPreset = true,
+                                              Action<Ini> applySessionOverrides = null)
         {
             string dir = MyGamesDir;
             Directory.CreateDirectory(dir);
@@ -74,8 +75,8 @@ namespace FO4Relay
             }
 
             string applied = recommendPreset ? ApplyRecommendedOnce(prefs, gamePath) : null;
-            int w, h;
-            EnforceFullscreenBorderless(prefs, out w, out h);
+            int w, h, hz;
+            EnforceFullscreenBorderless(prefs, out w, out h, out hz);
             prefs.Save(prefsPath);
 
             // Custom.ini: same BOM / duplicate-section repair, and the window at
@@ -97,15 +98,57 @@ namespace FO4Relay
             // (VanillaMenuMusic.cpp); here it also covers the very first launch.
             // In the built exe since 1.4.1.0.
             custom.Set("General", "bPlayMainMenuMusic", "0");
+            bool guarded = ApplyPresentation(gamePath, hz, custom, applySessionOverrides);
             custom.Save(customPath);
 
-            return string.Format("display {0}x{1} borderless fullscreen{2}", w, h,
-                                 applied == null ? "" : ", graphics preset " + applied);
+            return string.Format("display {0}x{1} borderless fullscreen{2}{3}", w, h,
+                                 applied == null ? "" : ", graphics preset " + applied,
+                                 guarded ? ", " + hz + " Hz with Glow frame pacing" : "");
+        }
+
+        // Above 240 Hz, Fallout can ask DXGI to wait 5+ refreshes per
+        // frame, even before the plugin starts. DXGI's maximum is 4.
+        // Use the existing Glow limiter for this session. CleanProfile
+        // restores the original value before keeping any user settings.
+        internal static Ini PresentationOverride(int hz)
+        {
+            if (hz <= 240 || hz > 1000) return null;
+            var temporary = new Ini();
+            temporary.Set("Display", "iPresentInterval", "0");
+            return temporary;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern uint GetPrivateProfileString(string section, string key, string fallback,
+            StringBuilder value, uint size, string file);
+
+        internal static bool ApplyPresentation(string gamePath, int hz, Ini custom, Action<Ini> apply)
+        {
+            var timing = PresentationOverride(hz);
+            if (timing == null || apply == null) return false;
+            // Match RPCharIniBool's default and explicit opt-out. Without
+            // the Present hook there is no Glow limiter to replace vsync.
+            var setting = new StringBuilder(32);
+            GetPrivateProfileString("RPChar", "PresentHook", "", setting, (uint)setting.Capacity,
+                Path.Combine(gamePath, @"Data\F4SE\Plugins\FO4RPChar.ini"));
+            if (setting.Length > 0 && "1tTyY".IndexOf(setting[0]) < 0 &&
+                !setting.ToString().StartsWith("on", StringComparison.OrdinalIgnoreCase)) return false;
+            apply(timing);
+            // Keep the base INI overlay consistent with the preferences.
+            // Both are part of CleanProfile's temporary lease.
+            custom.Set("Display", "iPresentInterval", "0");
+            return true;
         }
 
         public static void EnforceFullscreenBorderless(Ini prefs, out int w, out int h)
         {
-            ScreenPixels(out w, out h);
+            int hz;
+            EnforceFullscreenBorderless(prefs, out w, out h, out hz);
+        }
+
+        static void EnforceFullscreenBorderless(Ini prefs, out int w, out int h, out int hz)
+        {
+            ScreenPixels(out w, out h, out hz);
             prefs.Set("Display", "bFull Screen", "0");      // Bethesda's key has a space
             prefs.Set("Display", "bBorderless", "1");
             prefs.Set("Display", "bMaximizeWindow", "1");
@@ -306,6 +349,12 @@ namespace FO4Relay
 
         public static void ScreenPixels(out int w, out int h)
         {
+            int hz;
+            ScreenPixels(out w, out h, out hz);
+        }
+
+        static void ScreenPixels(out int w, out int h, out int hz)
+        {
             var monitor = MonitorFromPoint(new Point(), 1); // MONITOR_DEFAULTTOPRIMARY
             var info = new MonitorInfo { size = Marshal.SizeOf(typeof(MonitorInfo)) };
             string device = null;
@@ -320,6 +369,9 @@ namespace FO4Relay
             var mode = new DisplayMode { size = (ushort)Marshal.SizeOf(typeof(DisplayMode)) };
             if (!EnumDisplaySettingsW(device, -1, ref mode)) mode = new DisplayMode();
             ChooseDisplayPixels(boundsW, boundsH, mode.width, mode.height, out w, out h);
+            // Never borrow the refresh from a rejected multi-monitor mode.
+            hz = w > 0 && w == mode.width && h == mode.height && mode.frequency <= 1000
+                ? (int)mode.frequency : 0;
         }
 
         // Keep this local to the child process and preserve unrelated compatibility flags.
